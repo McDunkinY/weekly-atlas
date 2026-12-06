@@ -53,7 +53,8 @@ jobs:
           root_free=$(df --output=avail -B1 / | tail -1)
           mnt_free=$(df --output=avail -B1 /mnt 2>/dev/null | tail -1 || echo 0)
           if [ "${mnt_free:-0}" -gt "$root_free" ]; then work=/mnt/graph; else work="$PWD/data/graph"; fi
-          sudo mkdir -p "$work" && sudo chown "$(id -u):$(id -g)" "$work"
+          mkdir -p data
+          sudo mkdir -p "$work" && sudo chown -R "$(id -u):$(id -g)" "$work"
           echo "WORK=$work" >> "$GITHUB_ENV"
           echo "work folder: $work"
           # Every 15 s: memory and swap in use, and disk in use on both disks (MiB).
