@@ -8,7 +8,8 @@
       writes data/tiger/<id>-addrfeat-2025.jsonl.gz for each state
 
 ADDRFEAT is published as one zipped shapefile per county. `states` downloads every county of each
-state and writes one gzipped JSON line per street segment that has a house number range:
+state and writes one gzipped JSON line per street segment that has a house number range. A state
+whose download fails is skipped with a warning (exit 1 only if every state failed):
 
   {"tlid": ..., "name": "N Calispel St", "lf": 1201, "lt": 1299, "rf": 1200, "rt": 1298,
    "zl": "99201", "zr": "99201", "pl": "O", "pr": "E", "coords": [[lon, lat], ...]}
@@ -34,7 +35,10 @@ import shapefile
 
 BASE = "https://www2.census.gov/geo/tiger/TIGER{year}/ADDRFEAT/"
 UA = "weekly-atlas build (https://github.com/McDunkinY/weekly-atlas)"
-PARALLEL = 6
+PARALLEL = 2
+# Pause after each file. The Census Bureau's site turns clients away ("Request Rejected") when they
+# fetch quickly; a state it refuses is left for the next run.
+PAUSE_S = 2
 
 # State FIPS codes by ISO 3166-2 code (states/catalog.json "iso").
 FIPS = {
@@ -68,7 +72,7 @@ def get(url, tries=6):
             err = e
         print(f"{url}: try {attempt} failed: {err}", file=sys.stderr, flush=True)
         if attempt < tries:
-            time.sleep(15 * attempt)
+            time.sleep(30 * attempt)
     raise RuntimeError(f"{url}: {err}")
 
 
@@ -93,6 +97,7 @@ def number(v):
 
 def county_rows(year, name):
     data = get(BASE.format(year=year) + name)
+    time.sleep(PAUSE_S)
     with tempfile.NamedTemporaryFile(suffix=".zip") as tmp:
         tmp.write(data)
         tmp.flush()
@@ -126,23 +131,42 @@ def fetch_states(ids, year, out_dir):
     html = get(BASE.format(year=year)).decode("utf-8", "replace")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    failed = []
     with ProcessPoolExecutor(PARALLEL) as pool:
         for sid in ids:
             fips = FIPS[by_id[sid]["iso"].split("-")[1]]
             names = sorted(set(re.findall(rf"tl_{year}_{fips}\d{{3}}_addrfeat\.zip", html)))
             if not names:
-                sys.exit(f"{sid}: no TIGER{year} ADDRFEAT files for state {fips}")
+                print(f"::warning::{sid}: no TIGER{year} ADDRFEAT files for state {fips}", file=sys.stderr)
+                failed.append(sid)
+                continue
             out = out_dir / f"{sid}-addrfeat-{year}.jsonl.gz"
             tmp = Path(str(out) + ".part")
             total = 0
-            with gzip.open(tmp, "wt", compresslevel=6) as f:
-                for _, rows in pool.map(county_rows, [year] * len(names), names):
-                    for row in rows:
-                        f.write(json.dumps(row, separators=(",", ":")) + "\n")
-                    total += len(rows)
+            try:
+                with gzip.open(tmp, "wt", compresslevel=6) as f:
+                    for _, rows in pool.map(county_rows, [year] * len(names), names):
+                        for row in rows:
+                            f.write(json.dumps(row, separators=(",", ":")) + "\n")
+                        total += len(rows)
+            except Exception as e:
+                # Usually the Census Bureau turning us away. Keep what's done; this state waits.
+                tmp.unlink(missing_ok=True)
+                failed.append(sid)
+                print(f"::warning::{sid}: TIGER/Line download failed, left for the next run: {e}",
+                      file=sys.stderr, flush=True)
+                # Once turned away, stop asking for more this run; the rest wait too.
+                rest = ids[ids.index(sid) + 1:]
+                failed += rest
+                if rest:
+                    print(f"::warning::not trying the rest this run: {' '.join(rest)}", file=sys.stderr)
+                break
             tmp.rename(out)
             print(f"{sid}: {len(names)} counties, {total:,} segments with address ranges -> {out} "
                   f"({out.stat().st_size:,} bytes)", file=sys.stderr, flush=True)
+    if failed:
+        print(f"not downloaded: {' '.join(failed)}", file=sys.stderr)
+    return failed
 
 
 def main():
@@ -161,7 +185,10 @@ def main():
             sys.exit(f"no TIGER/Line ADDRFEAT year at or after {args.min} found")
         print(y)
     else:
-        fetch_states(args.ids, args.year, args.dir)
+        failed = fetch_states(args.ids, args.year, args.dir)
+        # Partly done is still progress: fail only if nothing at all was downloaded.
+        if failed and len(failed) == len(args.ids):
+            sys.exit("no state's TIGER/Line address ranges could be downloaded")
 
 
 if __name__ == "__main__":

@@ -375,6 +375,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           YEAR: ${{ steps.year.outputs.year }}
         run: |
+          ls data/tiger/*.jsonl.gz >/dev/null 2>&1 || { echo "Nothing was downloaded"; exit 0; }
           gh release view "$TIGER_RELEASE" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
             gh release create "$TIGER_RELEASE" --prerelease --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" \
               --title "TIGER/Line address ranges (not a map release)" \
@@ -394,6 +395,7 @@ jobs:
         with:
           name: tiger-new
           path: data/tiger/*.jsonl.gz
+          if-no-files-found: ignore
           retention-days: 1
           compression-level: 0
 
