@@ -240,6 +240,11 @@ from the one before. [`scripts/places_common.py`](scripts/places_common.py) has 
 ten-line decoder, and [`scripts/check-places.py`](scripts/check-places.py) a complete reference
 search (`check-places.py washington-places.sqlite --query "1200 N Calispel St, Spokane"`).
 
+TIGER leaves some blocks out (in Spokane, North Calispel Street has ranges for 900-1199 and 1300 up,
+but none for the 1200 block). When no range holds the number, the reference search places it between
+the nearest ranges below and above it on the same street, or at the end of the nearest one, if that's
+no more than 200 numbers away, and marks the result as approximate.
+
 **Near a point** ("what's here?", for a dropped pin or "Home"). A point's cell is
 `floor((lat + 90) / 0.01) × 36000 + floor((lon + 180) / 0.01)`, with lat and lon in degrees. Look
 in its cell and the 8 around it, nearest first:
@@ -258,7 +263,8 @@ has to know about raises it, and a file is never carried forward across a change
 (at least 90%); place the middle number of 30 sampled house number ranges on its segment (at least
 80%); find 50 sampled businesses and places by name and city (at least 90%); pass the state's own
 searches in [`states/places-checks.json`](states/places-checks.json) (for Washington,
-"1200 N Calispel St, Spokane", which only a TIGER range can place, and "Riverfront Park"); and be no
+"1200 N Calispel St, Spokane", which only the TIGER ranges either side of it can place, and
+"Riverfront Park"); and be no
 more than 30% smaller than last week's. A file that fails isn't published; last week's is carried
 forward if it has the same schema.
 

@@ -18,9 +18,13 @@ row = {"tlid": 1, "name": "N Calispel St", "lf": 1201, "lt": 1299, "zl": "99201"
 # And a street OpenStreetMap doesn't have: it becomes a street row of its own.
 hidden = {"tlid": 2, "name": "Hidden Ln", "rf": 2, "rt": 98, "pr": "E",
           "coords": [[-117.4300, 47.6800], [-117.4280, 47.6800]]}
+# The next block of Hidden Ln, with a block missing between (as TIGER sometimes has).
+hidden2 = {"tlid": 3, "name": "Hidden Ln", "rf": 200, "rt": 298, "pr": "E",
+           "coords": [[-117.4260, 47.6800], [-117.4240, 47.6800]]}
 with gzip.open(sys.argv[1], "wt") as f:
     f.write(json.dumps(row) + "\n")
     f.write(json.dumps(hidden) + "\n")
+    f.write(json.dumps(hidden2) + "\n")
 PY
 python3 "$root/scripts/build-places.py" --pbf "$work/sample.osm.pbf" --boundaries "$work/boundaries.osm.pbf" \
   --relations "$work/relations.osm.pbf" --area "$here/sample.poly" --tiger "$work/sample-addrfeat-2025.jsonl.gz" \

@@ -77,6 +77,17 @@
         47.68
       ],
       "within_m": 20
+    },
+    {
+      "query": "150 Hidden Ln",
+      "table": [
+        "range"
+      ],
+      "near": [
+        -117.427,
+        47.68
+      ],
+      "within_m": 20
     }
   ]
 }

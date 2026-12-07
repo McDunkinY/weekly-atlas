@@ -70,22 +70,60 @@ def point_along(coords, t):
     return coords[-1]
 
 
+GAP_NUMBERS = 200  # how far past the known ranges a number may be placed (about two blocks)
+
+
+def end_points(a, b, geom):
+    """((lowest number, its point), (highest number, its point)) of a range."""
+    coords = decode_line(geom)
+    first, last = coords[0], coords[-1]
+    return ((a, first), (b, last)) if a <= b else ((b, last), (a, first))
+
+
+def fits(parity, number):
+    return not (parity == "odd" and number % 2 == 0 or parity == "even" and number % 2 == 1)
+
+
 def interpolate(db, number, words):
-    """House number `number` on the streets matching `words`, placed along their address ranges."""
-    out = []
+    """House number `number` on the streets matching `words`, placed along their address ranges.
+
+    A number in no range (TIGER leaves out some blocks, or numbers past the end of a street) is placed
+    between the nearest ranges below and above it on the same street, or at the end of the nearest
+    one, if that is no more than GAP_NUMBERS away. Those results have "approximate": True."""
+    out, near = [], []
     for _, sid in fts(db, words, table="street", limit=50):
         name, city = db.execute("SELECT name, city FROM street WHERE id = ?", (sid,)).fetchone()
+        below = above = None
         for postcode, a, b, side, parity, geom in db.execute(
-                "SELECT postcode, from_number, to_number, side, parity, geom FROM range "
-                "WHERE street_id = ? AND ? BETWEEN min(from_number, to_number) AND max(from_number, to_number)",
-                (sid, number)):
-            if parity == "odd" and number % 2 == 0 or parity == "even" and number % 2 == 1:
+                "SELECT postcode, from_number, to_number, side, parity, geom FROM range WHERE street_id = ?",
+                (sid,)):
+            if not fits(parity, number):
                 continue
-            t = 0.5 if a == b else (number - a) / (b - a)
-            lon, lat = point_along(decode_line(geom), t)
-            out.append({"table": "range", "number": str(number), "street": name, "city": city,
-                        "postcode": postcode, "side": side, "lat": lat, "lon": lon})
-    return out
+            row = {"table": "range", "number": str(number), "street": name, "city": city,
+                   "postcode": postcode, "side": side}
+            if min(a, b) <= number <= max(a, b):
+                t = 0.5 if a == b else (number - a) / (b - a)
+                row["lon"], row["lat"] = point_along(decode_line(geom), t)
+                out.append(row)
+                continue
+            (lo, lo_pt), (hi, hi_pt) = end_points(a, b, geom)
+            if hi < number and (below is None or hi > below[0]):
+                below = (hi, hi_pt, row)
+            if lo > number and (above is None or lo < above[0]):
+                above = (lo, lo_pt, row)
+        if out:
+            continue
+        if below and above and above[0] - below[0] <= GAP_NUMBERS:
+            t = (number - below[0]) / (above[0] - below[0])
+            (x0, y0), (x1, y1) = below[1], above[1]
+            row = dict(below[2], lon=x0 + (x1 - x0) * t, lat=y0 + (y1 - y0) * t, approximate=True)
+            near.append((0, row))
+        else:
+            for end in (below, above):
+                if end and abs(end[0] - number) <= GAP_NUMBERS:
+                    near.append((abs(end[0] - number), dict(end[2], lon=end[1][0], lat=end[1][1],
+                                                           approximate=True)))
+    return out or [r for _, r in sorted(near, key=lambda x: x[0])]
 
 
 def search(db, query, limit=20):
@@ -123,7 +161,8 @@ def explain(db, query):
 
 def label(r):
     if r["table"] in ("addr", "range"):
-        return f"{r['number']} {r['street']}, {r.get('city') or '?'}"
+        approx = " (approximate)" if r.get("approximate") else ""
+        return f"{r['number']} {r['street']}, {r.get('city') or '?'}{approx}"
     return f"{r['name']}, {r.get('city') or r.get('county') or '?'}"
 
 
