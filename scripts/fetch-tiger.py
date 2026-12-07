@@ -53,15 +53,22 @@ def get(url, tries=6):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA})
             with urllib.request.urlopen(req, timeout=300) as resp:
-                return resp.read()
+                data = resp.read()
+                kind = resp.headers.get("Content-Type", "?")
+            if not url.endswith(".zip") or data[:2] == b"PK":
+                return data
+            # The Census Bureau sometimes answers with a page (busy, or turning away a client) instead
+            # of the file: wait and try again.
+            err = f"not a zip file ({kind}, {len(data)} bytes): {data[:200]!r}"
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 raise
             err = e
         except Exception as e:  # network trouble: retry
             err = e
+        print(f"{url}: try {attempt} failed: {err}", file=sys.stderr, flush=True)
         if attempt < tries:
-            time.sleep(10 * attempt)
+            time.sleep(15 * attempt)
     raise RuntimeError(f"{url}: {err}")
 
 
