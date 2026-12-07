@@ -111,6 +111,26 @@ def search(db, query, limit=20):
     return found[:limit]
 
 
+def explain(db, query):
+    """What the file has for a query that found nothing: the streets its words match (without a
+    leading house number) and their address ranges."""
+    words = tokens(query)
+    if words and words[0].isdigit():
+        words = words[1:]
+    for _, sid in fts(db, words, table="street", limit=10):
+        name, city, lat, lon = db.execute("SELECT name, city, lat, lon FROM street WHERE id = ?", (sid,)).fetchone()
+        print(f"     street: {name}, {city} at {lat / COORD_SCALE:.5f},{lon / COORD_SCALE:.5f}")
+        for a, b, side, parity, geom in db.execute(
+                "SELECT from_number, to_number, side, parity, geom FROM range WHERE street = ? "
+                "ORDER BY min(from_number, to_number) LIMIT 40", (name,)):
+            x, y = decode_line(geom)[0]
+            print(f"       range {a}-{b} {side} {parity} at {y:.5f},{x:.5f}")
+    for street, a, b in db.execute(
+            "SELECT street, from_number, to_number FROM range WHERE street LIKE ? LIMIT 20",
+            (f"%{max(words, key=len)}%",)):
+        print(f"     range named {street}: {a}-{b}")
+
+
 def label(r):
     if r["table"] in ("addr", "range"):
         return f"{r['number']} {r['street']}, {r.get('city') or '?'}"
@@ -189,6 +209,7 @@ def run_checks(db, args):
         found = [r for r in search(db, c["query"], limit=500) if not want or r["table"] in want]
         if not found:
             record(f"\"{c['query']}\"", False, "nothing found")
+            explain(db, c["query"])
             continue
         best = min(found, key=lambda r: metres(r["lon"], r["lat"], *c["near"]))
         d = metres(best["lon"], best["lat"], *c["near"])

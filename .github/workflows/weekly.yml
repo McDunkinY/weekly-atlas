@@ -610,10 +610,12 @@ jobs:
           YEAR: ${{ needs.tiger.outputs.year }}
         run: |
           mkdir -p data/tiger
+          stored="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/tiger-data" --jq '.assets[].name' 2>/dev/null || true)"
           for id in ${{ matrix.state.id }} ${{ matrix.state.neighbours }}; do
             [ -n "$YEAR" ] || break
             f="$id-addrfeat-$YEAR.jsonl.gz"
             [ -s "data/tiger/$f" ] && continue
+            grep -qx "$f" <<<"$stored" || continue
             for try in 1 2 3; do
               gh release download tiger-data --repo "$GITHUB_REPOSITORY" -D data/tiger -p "$f" --clobber && break
               sleep $((try * 20))
