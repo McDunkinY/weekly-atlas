@@ -1,6 +1,9 @@
 name: Weekly build
 
 on:
+  # TEMPORARY (dry run of the search file on Washington): remove before merging.
+  push:
+    branches: [feature/offline-search]
   schedule:
     - cron: "0 6 * * 0" # Sunday 06:00 UTC
   workflow_dispatch:
