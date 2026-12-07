@@ -1,0 +1,10 @@
+# Weekly checks that packs combine: each line's packs are unpacked together into one folder and must
+# give a car route between the two points (lon,lat), which are in different states. Packs hold whole
+# tiles, which reach a little past the buffer, so some of these trips also work from one pack;
+# Seattle to Salem and Seattle to Boise only work with packs combined.
+#   <state>+<state>[+...]  <from lon,lat>  <to lon,lat>  <name>
+washington+idaho           -117.4260,47.6588  -116.5535,48.2766  Spokane to Sandpoint
+washington+oregon          -122.3321,47.6062  -122.6765,45.5231  Seattle to Portland
+washington+oregon          -122.3321,47.6062  -123.0351,44.9429  Seattle to Salem
+washington+oregon+idaho    -122.3321,47.6062  -116.2023,43.6150  Seattle to Boise
+maryland+delaware          -76.6122,39.2904   -75.0760,38.7209   Baltimore to Rehoboth Beach

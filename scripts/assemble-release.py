@@ -9,14 +9,17 @@ release, checked against last week's index.json, and listed with its older osm_d
 release/index.json, release/<id>.pmtiles, release/SHA256SUMS and release-notes.md.
 release/states.geojson must already exist (it's written by `Main outlines`).
 
-Routing packs (states/routing.txt) are handled the same way, each pack on its own:
-dist/<id>.routing.json, dist/<id>-valhalla.tar.gz (full) and dist/<id>-valhalla-drive.tar.gz
-(driving only). A pack that failed is carried forward only if last week's was built with the same
-Valhalla version (routing/valhalla.env), because apps must run the version the pack was built with.
-Otherwise the state is published without that pack that week. release/<id>-valhalla.json lists the
-state's published packs.
+Routing packs (states/routing.txt) come in two sets, full and driving only, each cut from one graph
+of the whole US by scripts/build-routing.sh: dist/routing-<profile>.json, dist/<id>-valhalla.tar.gz
+(full) and dist/<id>-valhalla-drive.tar.gz (driving only). A set is published or carried forward as a
+whole, so the packs of a profile always combine: if this week's failed, last week's packs of that
+profile are carried forward for every state, but only if they were built with the same Valhalla
+version (routing/valhalla.env), because apps must run the version the packs were built with.
+Otherwise that week has no packs of that profile. release/<id>-valhalla.json lists the state's
+published packs.
 
-Offline search files (states/places.txt) too: dist/<id>.places.json and dist/<id>-places.sqlite.gz.
+Offline search files (states/places.txt) are handled state by state, like the maps: dist/<id>.places.json
+and dist/<id>-places.sqlite.gz.
 A file that failed its checks is carried forward only if last week's has the same schema
 (places/places.env), because apps read the tables by that layout.
 """
@@ -87,69 +90,77 @@ def human(n):
 PROFILES = ("full", "drive")
 
 
-def routing_packs(sid, dist, out, latest, previous_entry, valhalla):
-    """This week's routing packs for a state, each replaced by last week's if this week's failed.
+def routing_sets(dist, out, latest, previous, valhalla, want):
+    """This week's routing packs, one set per profile, all cut from one graph so they combine.
 
-    Returns (packs, built profiles, carried profiles, missing profiles)."""
-    fresh = {}
-    result_file = dist / f"{sid}.routing.json"
-    if result_file.exists():
-        r = json.loads(result_file.read_text())
-        for p in r["packs"]:
-            if p["failures"]:
-                print(f"::warning::{sid} {p['file']} failed its checks: {'; '.join(p['failures'])}")
-            elif r["valhalla"] != valhalla:
-                print(f"::warning::{sid} {p['file']} was built with Valhalla {r['valhalla']}, not {valhalla}")
-            else:
-                fresh[p["profile"]] = (r, p)
-    else:
-        print(f"::warning::{sid}: no routing packs were built this week")
-    old_packs = {p.get("profile"): p for p in ((previous_entry or {}).get("parts") or {}).get("routing", [])
-                 if isinstance(p, dict)}
+    A profile whose build or checks failed is carried forward as a whole: last week's packs of that
+    profile for every state, so the published packs of a profile always come from one graph. Last
+    week's set is only carried forward if it was built with the same Valhalla version.
 
-    packs, built, carried, missing = [], [], [], []
+    Returns ({state id: [packs]}, {profile: "built" | "carried" | "missing"})."""
+    by_state = {sid: [] for sid in want}
+    status = {}
+    previous_states = {s["id"]: s for s in (previous or {}).get("states", [])}
     for profile in PROFILES:
-        if profile in fresh:
-            r, p = fresh[profile]
-            src = dist / p["file"]
-            if sha256(src) != p["sha256"]:
-                sys.exit(f"{sid}: {p['file']} checksum changed between build and publish")
-            shutil.move(src, out / p["file"])
-            packs.append({
-                "profile": profile,
-                "file": p["file"],
-                "bytes": p["bytes"],
-                "unpacked_bytes": p["unpacked_bytes"],
-                "sha256": p["sha256"],
-                "format": "valhalla-tiles-tar-gz",
-                "valhalla": r["valhalla"],
-                "built": r["built"],
-                "osm_date": r["osm_date"],
-                "tiles": p["tiles"],
-                "buffer_km": r["buffer_km"],
-            })
-            built.append(profile)
+        result_file = dist / f"routing-{profile}.json"
+        r = json.loads(result_file.read_text()) if result_file.exists() else None
+        fresh = None
+        if r is None:
+            print(f"::warning::no {profile} routing packs were built this week")
+        elif r["failures"]:
+            print(f"::warning::{profile} routing packs failed their checks: {'; '.join(r['failures'])}")
+        elif r["valhalla"] != valhalla:
+            print(f"::warning::{profile} routing packs were built with Valhalla {r['valhalla']}, not {valhalla}")
+        else:
+            fresh = {p["id"]: p for p in r["packs"]}
+            if set(want) - set(fresh):
+                print(f"::warning::{profile}: no pack for {', '.join(sorted(set(want) - set(fresh)))}")
+                fresh = None
+        if fresh is not None:
+            for sid in want:
+                p = fresh[sid]
+                src = dist / p["file"]
+                if sha256(src) != p["sha256"]:
+                    sys.exit(f"{sid}: {p['file']} checksum changed between build and publish")
+                shutil.move(src, out / p["file"])
+                by_state[sid].append({
+                    "profile": profile,
+                    "file": p["file"],
+                    "bytes": p["bytes"],
+                    "unpacked_bytes": p["unpacked_bytes"],
+                    "sha256": p["sha256"],
+                    "format": "valhalla-tiles-tar-gz",
+                    "valhalla": r["valhalla"],
+                    "graph_id": r["graph_id"],
+                    "built": r["built"],
+                    "osm_date": r["osm_date"],
+                    "tiles": p["tiles"],
+                    "buffer_km": r["buffer_km"],
+                })
+            status[profile] = "built"
             continue
-        old = old_packs.get(profile)
-        if not old:
-            print(f"::warning::{sid}: no earlier {profile} routing pack to carry forward; published without one")
-            missing.append(profile)
+        old = {}
+        for sid in want:
+            for p in ((previous_states.get(sid) or {}).get("parts") or {}).get("routing") or []:
+                if isinstance(p, dict) and p.get("profile") == profile:
+                    old[sid] = p
+        versions = {p.get("valhalla") for p in old.values()}
+        if not old or versions != {valhalla}:
+            print(f"::warning::no {profile} routing packs with Valhalla {valhalla} to carry forward "
+                  f"(last week's: {sorted(map(str, versions))}); published without them")
+            status[profile] = "missing"
             continue
-        if old.get("valhalla") != valhalla:
-            print(f"::warning::{sid}: last week's {old['file']} is Valhalla {old.get('valhalla')}, not {valhalla}; "
-                  "not carried forward")
-            missing.append(profile)
-            continue
-        print(f"{sid}: carrying forward last week's {old['file']} ({old['osm_date']})")
-        dest = out / old["file"]
-        fetch(latest + old["file"], dest)
-        if sha256(dest) != old["sha256"]:
-            sys.exit(f"{sid}: last week's {old['file']} doesn't match last week's index.json")
-        old = dict(old)
-        old["carried_forward"] = True
-        packs.append(old)
-        carried.append(profile)
-    return packs, built, carried, missing
+        print(f"carrying forward last week's {profile} routing packs ({len(old)} states)")
+        for sid, p in old.items():
+            dest = out / p["file"]
+            fetch(latest + p["file"], dest)
+            if sha256(dest) != p["sha256"]:
+                sys.exit(f"{sid}: last week's {p['file']} doesn't match last week's index.json")
+            p = dict(p)
+            p["carried_forward"] = True
+            by_state[sid].append(p)
+        status[profile] = "carried"
+    return by_state, status
 
 
 def places_part(sid, dist, out, latest, previous_entry, schema):
@@ -257,9 +268,9 @@ def write_manifest(sid, packs, out, tz):
     return name
 
 
-def routing_notes(states, previous, valhalla, buffer_km, base, tag, missing, catalog):
+def routing_notes(states, previous, valhalla, buffer_km, base, tag, status):
     with_routing = [s for s in states if s["parts"].get("routing")]
-    if not with_routing and not missing:
+    if not with_routing and not status:
         return [], []
     banner, notes = [], []
     old_versions = sorted({
@@ -275,6 +286,7 @@ def routing_notes(states, previous, valhalla, buffer_km, base, tag, missing, cat
             "until the app is updated.",
             "",
         ]
+    graphs = sorted({p["graph_id"] for s in with_routing for p in s["parts"]["routing"] if p.get("graph_id")})
     rows = []
     for s in with_routing:
         for p in s["parts"]["routing"]:
@@ -294,13 +306,22 @@ def routing_notes(states, previous, valhalla, buffer_km, base, tag, missing, cat
         "**driving only** leaves out ways only usable on foot or by bicycle. No elevation or transit. "
         "Each state's `<state>-valhalla.json` lists its packs.",
         "",
+        *([f"**Packs combine.** Each profile's packs are cut from one graph of the whole US "
+           f"(`graph_id` {', '.join(f'`{g}`' for g in graphs)}): unpack any packs with the same `graph_id` "
+           "into one folder to route across state lines.", ""] if graphs else []),
         "| State | Pack | File | Download | Unpacked | Tiles | OpenStreetMap data from |",
         "| --- | --- | --- | --- | --- | --- | --- |",
         *rows,
     ]
+    names = {"full": "full", "drive": "driving-only"}
+    carried = [names[p] for p, v in status.items() if v == "carried"]
+    missing = [names[p] for p, v in status.items() if v == "missing"]
+    if carried:
+        notes += ["", f"This week's {' and '.join(carried)} packs failed their checks, so last week's are "
+                  "published again for every state, so each profile's packs still come from one build."]
     if missing:
-        notes += ["", "Routing packs missing this week (failed, nothing with this Valhalla version to carry "
-                  "forward): " + ", ".join(f"{catalog[sid]['name']} ({profile})" for sid, profile in missing)]
+        notes += ["", f"No {' or '.join(missing)} packs this week: the build failed and there were none with "
+                  f"Valhalla {valhalla} to carry forward."]
     notes += [
         "",
         "Routing data © OpenStreetMap contributors, under the ODbL. Time zones from "
@@ -347,7 +368,6 @@ def main():
     previous_states = {s["id"]: s for s in (previous or {}).get("states", [])}
 
     states, built, carried, missing = [], [], [], []
-    routing_built, routing_carried, routing_missing = [], [], []
     places_status = {"built": [], "carried": [], "missing": []}
     for sid in args.ids.split():
         info = catalog[sid]
@@ -395,15 +415,6 @@ def main():
             print(f"::warning::{sid} failed and has no earlier release to carry forward; it is left out")
             missing.append(sid)
             continue
-        if sid in want_routing:
-            packs, r_built, r_carried, r_missing = routing_packs(
-                sid, dist, out, latest, previous_states.get(sid), valhalla)
-            if packs:
-                entry["parts"]["routing"] = packs
-                write_manifest(sid, packs, out, routing_env["TIMEZONES_VERSION"])
-            routing_built += [(sid, p) for p in r_built]
-            routing_carried += [(sid, p) for p in r_carried]
-            routing_missing += [(sid, p) for p in r_missing]
         if sid in want_places:
             part, status = places_part(sid, dist, out, latest, previous_states.get(sid), places_schema)
             if part:
@@ -413,6 +424,17 @@ def main():
 
     if not built:
         sys.exit("no state built this week; not publishing")
+
+    # Routing packs, for the states in this release.
+    routed = [s["id"] for s in states if s["id"] in want_routing]
+    routing_status = {}
+    if routed:
+        packs_by_state, routing_status = routing_sets(dist, out, latest, previous, valhalla, routed)
+        for s in states:
+            packs = packs_by_state.get(s["id"])
+            if packs:
+                s["parts"]["routing"] = packs
+                write_manifest(s["id"], packs, out, routing_env["TIMEZONES_VERSION"])
 
     # Outlines only for states that are in the release.
     included = {s["id"] for s in states}
@@ -467,7 +489,7 @@ def main():
     if missing:
         notes += ["", "Not in this release (failed, nothing to carry forward): " + ", ".join(missing)]
     banner, routing_section = routing_notes(states, previous, valhalla, routing_env["ROUTING_BUFFER_KM"], base, args.tag,
-                                            routing_missing, catalog)
+                                            routing_status)
     after = next(i for i, l in enumerate(notes) if l.startswith("Apps should read")) + 2
     places_section = places_notes(states, base, args.tag, places_status["missing"], catalog,
                                   places_env["PLACES_BUFFER_KM"])
@@ -476,7 +498,7 @@ def main():
 
     print(json.dumps(index, indent=2))
     print(f"built: {built}, carried forward: {carried}, left out: {missing}")
-    print(f"routing packs built: {routing_built}, carried forward: {routing_carried}, left out: {routing_missing}")
+    print(f"routing packs: {routing_status}")
     print(f"search files built: {places_status['built']}, carried forward: {places_status['carried']}, "
           f"left out: {places_status['missing']}")
 

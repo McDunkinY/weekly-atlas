@@ -146,16 +146,28 @@ mkdir -p tiles && tar -xzf washington-valhalla-drive.tar.gz -C tiles
 built with `valhalla_build_config`, `valhalla_build_admins`, `valhalla_build_timezones` and
 `valhalla_build_tiles`. No elevation and no transit for now.
 
-**Borders.** A pack covers its state and about 25 km past the state's outline, cut from the
-neighbouring states' extracts, so a route near the state line or just across it works from one pack.
-Along the Canadian and Mexican borders, it holds only the narrow strip past the border that Geofabrik's
-US extracts include, so routes into Canada or Mexico won't work.
+**Borders.** A pack holds every routing tile that touches its state's outline widened by 25 km, so a
+route near the state line or a little across it works from one pack. Tiles are squares of 0.25° (about
+28 km) for local roads, 1° for main roads and 4° for highways, so a pack reaches somewhat past 25 km.
+Along the Canadian and Mexican borders, packs hold only the narrow strip past the border that the US
+extracts include, so routes into Canada or Mexico won't work.
 
-**Checks.** Each week, each archive is unpacked and must find a driving route at a city centre in the
-state (the full pack also a walking and a cycling route), find a driving route from there to a road at
-least 8 km past the state line (except Alaska, Hawaii and Puerto Rico, which border no other state),
-and be no more than 30% smaller than last week's. A pack that fails
-isn't published; last week's is carried forward if it has the same Valhalla version.
+**Combining packs.** Every week, all packs of a profile are cut from one Valhalla graph of the whole
+US, named by `graph_id` in `index.json` (for example `us-2026-12-13`). Packs with the same `graph_id`
+and profile hold the same bytes for every tile they share, so any of them can be unpacked into one
+folder, one over the other, and routes run across them: download Washington's and Oregon's packs to
+route from Seattle to Salem. Don't mix packs of different `graph_id`s in one folder: tile numbers are
+reused between builds, so mixed tiles break routing. Packs from before `graph_id` was added
+(the 2026-12-06 release) were built state by state and don't combine.
+
+**Checks.** Each week, before any pack is published: on the whole graph, a driving route must be found
+at a city centre in every state (with the full graph, also a walking and a cycling route). Then every
+two neighbouring states' packs must hold identical bytes (SHA-256) for every tile they share; the packs
+listed in [`routing/combine-checks.txt`](routing/combine-checks.txt) are unpacked together into one
+folder and must route across the state lines (Seattle to Salem, Seattle to Boise, Spokane to Sandpoint
+and others); and no pack may be more than 30% smaller than last week's. If any check fails, none of that
+week's packs of that profile are published: last week's are carried forward for every state, all
+together so they still come from one build, if they have the same Valhalla version.
 
 Directions built from these packs must credit OpenStreetMap (see [Attribution](#attribution)).
 
@@ -431,6 +443,7 @@ attributes raises `extras` and is noted here.
             "sha256": "…",
             "format": "valhalla-tiles-tar-gz",
             "valhalla": "3.9.3",
+            "graph_id": "us-2026-12-07",
             "built": "2026-12-07T06:00:00Z",
             "osm_date": "2026-12-06T20:21:02Z",
             "tiles": 679,
@@ -481,9 +494,10 @@ attributes raises `extras` and is noted here.
 | `parts.routing[].file`, `bytes`, `sha256` | The `.tar.gz` in this release, its download size and checksum. |
 | `parts.routing[].unpacked_bytes` | Size of the tiles once unpacked. |
 | `parts.routing[].format`, `valhalla` | `valhalla-tiles-tar-gz`, and the Valhalla version the pack needs. |
+| `parts.routing[].graph_id` | The graph the pack was cut from, like `us-2026-12-13`. Packs with the same `graph_id` and profile combine in one folder. |
 | `parts.routing[].built`, `osm_date` | When the pack was built, and the time of its OpenStreetMap data. |
 | `parts.routing[].tiles`, `buffer_km` | Number of tiles, and how far past the state line the pack reaches. |
-| `parts.routing[].carried_forward` | `true` when this week's pack failed its checks and last week's was kept. |
+| `parts.routing[].carried_forward` | `true` when this week's packs of this profile failed their checks and last week's were kept, for every state. |
 | `parts.places.file`, `bytes`, `sha256` | The `.sqlite.gz` in this release, its download size and checksum. |
 | `parts.places.unpacked_bytes` | Size of the SQLite file once unpacked. |
 | `parts.places.format`, `schema` | `sqlite-fts4-gz`, and the table layout version (see [Offline search](#offline-search)). |
@@ -491,9 +505,9 @@ attributes raises `extras` and is noted here.
 | `parts.places.buffer_km`, `rows` | How far past the state line it reaches, and its row counts. |
 | `parts.places.carried_forward` | `true` when this week's file failed its checks and last week's was kept. |
 
-Each part, and each routing pack, is published or carried forward on its own: a state can have a fresh
-map and last week's routing pack. A state without routing packs has no `routing`, and one without a
-search file no `places`.
+Each state's map and search file are published or carried forward on their own, and each profile's set
+of routing packs as a whole: a state can have a fresh map and last week's routing packs. A state without
+routing packs has no `routing`, and one without a search file no `places`.
 
 Adding fields or parts is not a breaking change; apps should ignore what they don't know.
 
@@ -532,12 +546,13 @@ state:
    Neighbouring states are also compared: every tile at zoom 12 to 14 that is in both files must show
    the same roads, buildings, addresses, points of interest and extra-layer features. A mismatch is
    flagged on the workflow run but doesn't stop the release.
-5. **Route.** For the states in [`states/routing.txt`](states/routing.txt), widen the state's outline by
-   25 km, cut that area from the same merged extracts with Osmium, and run the pinned Valhalla Docker
-   image on it: `valhalla_build_config`, `valhalla_build_admins` and `valhalla_build_tiles`, once for
-   the full pack and once for the driving-only pack, with the time zone database
-   `valhalla_build_timezones` made once per Valhalla version. Compress each tile directory as a
-   `.tar.gz` and check it as described in [Routing packs](#routing-packs).
+5. **Route.** Merge every state's extract into one file of the whole US and run the pinned Valhalla
+   Docker image on it (`valhalla_build_config`, `valhalla_build_admins`, `valhalla_build_tiles`, with
+   the time zone database `valhalla_build_timezones` made once per Valhalla version), once for the
+   full graph and once for the driving-only graph, in two jobs side by side. Then cut each state in
+   [`states/routing.txt`](states/routing.txt) from the graph: every tile that touches the state's
+   outline widened by 25 km, as a `.tar.gz`. Check them as described in
+   [Routing packs](#routing-packs).
 6. **Search.** For the states in [`states/places.txt`](states/places.txt), cut the same 25 km area from
    the merged extracts, keep what can be searched for (`osmium tags-filter`), and build the search file
    with [`scripts/build-places.py`](scripts/build-places.py), adding the TIGER/Line house number ranges
@@ -553,17 +568,19 @@ state's neighbours and check point are in [`states/catalog.json`](states/catalog
 
 ### Large states
 
-A standard runner has 4 CPUs, 16 GB of memory, about 14 GB of free disk (more after the workflow
-clears unused tools) and 6 hours per job. Every state fits. In the first all-states dry run
+A standard runner has 4 CPUs, 16 GB of memory, about 120 GB of free disk once the workflow clears
+unused tools (measured 2026-12-06) and 6 hours per job. Every state fits. In the first all-states dry run
 (2026-12-02) the slowest build was California at 20 minutes (an 800 MB file); Florida (640 MB) and
 Texas (610 MB) took 14 and 13 minutes. Alaska is 460 MB despite its small extract: at its latitude
 the map needs many more tiles for the same area. All 52 files came to about 10.9 GB.
 
-The routing packs roughly double that. In the first dry run with routing packs for every state
-(2026-12-03), the full packs came to about 9.9 GB and the driving-only packs to about 7.6 GB, so a
-release is about 29 GB. The largest files are California (full 666 MB, driving only 483 MB) and Texas
-(626 MB and 525 MB), well inside GitHub's 2 GB limit per file. California's whole job, map and both
-packs, took 43 minutes. GitHub doesn't limit a release's total size; 2 weekly releases are kept.
+The routing packs more than double that. In the first dry run cutting every pack from one US graph
+(2026-12-06), the full packs came to about 12.5 GB and the driving-only packs to about 9.8 GB, so a
+release is about 33 GB. The largest files are California (full 695 MB, driving only 506 MB) and Texas
+(652 MB and 550 MB), well inside GitHub's 2 GB limit per file. Each US graph took about 1 hour 40
+minutes to build and each routing job about 2.5 to 3 hours, with about 7 GB of memory and 95 GB of
+disk at the peak, inside a standard runner's limits. GitHub doesn't limit a release's total size; 2
+weekly releases are kept.
 
 The search files add less. In the first dry run (2026-12-07), Washington's came to 91 MB to download
 and 336 MB unpacked (2.0 million address points and 1.0 million house number ranges, counting the
