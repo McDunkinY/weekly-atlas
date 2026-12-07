@@ -25,6 +25,10 @@ with gzip.open(sys.argv[1], "wt") as f:
     f.write(json.dumps(row) + "\n")
     f.write(json.dumps(hidden) + "\n")
     f.write(json.dumps(hidden2) + "\n")
+    # A rural mile with no points between its ends: the sampled range check must measure to the
+    # line, not to its two vertices.
+    f.write(json.dumps({"tlid": 4, "name": "158th Ave SE", "rf": 7400, "rt": 7498, "pr": "E",
+                        "coords": [[-117.5000, 47.7000], [-117.5000, 47.7145]]}) + "\n")
 PY
 python3 "$root/scripts/build-places.py" --pbf "$work/sample.osm.pbf" --boundaries "$work/boundaries.osm.pbf" \
   --relations "$work/relations.osm.pbf" --area "$here/sample.poly" --tiger "$work/sample-addrfeat-2025.jsonl.gz" \
