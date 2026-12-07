@@ -182,12 +182,13 @@ just across the state line is found too:
 - **House number ranges** from the US Census Bureau's [TIGER/Line](https://www.census.gov/geographies/mapping-files/time-series/geo/tiger-line-file.html)
   address features (ADDRFEAT): for each side of each street segment, the numbers that run along it.
   They fill the gaps where OpenStreetMap has the street but not the houses (much of Spokane, for
-  example). A segment takes the name of the OpenStreetMap street it matches, where there is one.
+  example).
 - **Businesses and places of interest:** named shops, amenities, tourism, leisure (parks), offices,
   crafts, healthcare, historic sites, stations, airports, peaks and similar.
 - **Towns, cities and neighbourhoods** (`place=*`), with population where tagged.
 - **Streets:** one row per street name per city, split into pieces about 5 km across, with a bounding
-  box and a middle point.
+  box and a middle point. A TIGER range is attached to the OpenStreetMap street piece it matches; a
+  TIGER street with no OpenStreetMap street nearby gets street rows of its own, so it can be found too.
 
 Every row has a `city`: its own `addr:city` if it has one, else the city boundary it is in
 (`boundary=administrative`, `admin_level` 8, or 7 where a state uses that), else the nearest town or
@@ -201,7 +202,7 @@ of 0.01° squares for finding what's near a point (see below).
 | Table | Columns |
 | --- | --- |
 | `addr` | `id`, `number`, `street`, `unit`, `city`, `county`, `postcode`, `lat`, `lon`, `cell` |
-| `range` | `id`, `street`, `city`, `postcode`, `from_number`, `to_number`, `side` (`L` or `R`), `parity` (`odd`, `even` or `both`), `geom` |
+| `range` | `id`, `street_id` (the `street` row it's on), `postcode`, `from_number`, `to_number`, `side` (`L` or `R`), `parity` (`odd`, `even` or `both`), `geom` |
 | `poi` | `id`, `name`, `kind` (e.g. `amenity=cafe`, `leisure=park`), `number`, `street`, `city`, `county`, `lat`, `lon`, `cell` |
 | `place` | `id`, `name`, `kind` (`city`, `town`, `village`, `hamlet`, `suburb`, `neighbourhood`, …), `population`, `county`, `lat`, `lon`, `cell` |
 | `street` | `id`, `name`, `city`, `county`, `min_lat`, `min_lon`, `max_lat`, `max_lon`, `lat`, `lon`, `cell` |
@@ -229,11 +230,10 @@ the street without the number (`... AND docid % 8 = 4`), then its ranges:
 
 ```sql
 SELECT from_number, to_number, parity, geom FROM range
-WHERE street = :street_name AND :n BETWEEN min(from_number, to_number) AND max(from_number, to_number);
+WHERE street_id = :street_row_id AND :n BETWEEN min(from_number, to_number) AND max(from_number, to_number);
 ```
 
-Keep the ranges whose `geom` lies within about 2 km of the street row's box and whose `parity` fits
-the number. Place the number at `(n - from_number) / (to_number - from_number)` of the way along
+Keep the ranges whose `parity` fits the number. Place the number at `(n - from_number) / (to_number - from_number)` of the way along
 `geom` (half way if they're equal). `geom` is the segment's points, as zigzag-encoded varints (LEB128):
 the first point's `lon`, `lat` in millionths of a degree, then each later point as the difference
 from the one before. [`scripts/places_common.py`](scripts/places_common.py) has the encoder and a

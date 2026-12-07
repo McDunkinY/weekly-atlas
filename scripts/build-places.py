@@ -52,7 +52,7 @@ CREATE TABLE street (
   min_lat INTEGER NOT NULL, min_lon INTEGER NOT NULL, max_lat INTEGER NOT NULL, max_lon INTEGER NOT NULL,
   lat INTEGER NOT NULL, lon INTEGER NOT NULL, cell INTEGER NOT NULL);
 CREATE TABLE range (
-  id INTEGER PRIMARY KEY, street TEXT NOT NULL, city TEXT, postcode TEXT,
+  id INTEGER PRIMARY KEY, street_id INTEGER NOT NULL, postcode TEXT,
   from_number INTEGER NOT NULL, to_number INTEGER NOT NULL, side TEXT NOT NULL, parity TEXT NOT NULL,
   geom BLOB NOT NULL);
 CREATE VIRTUAL TABLE search USING fts4(text, content="", matchinfo=fts3, tokenize=unicode61);
@@ -62,7 +62,7 @@ CREATE INDEX addr_cell ON addr (cell);
 CREATE INDEX poi_cell ON poi (cell);
 CREATE INDEX place_cell ON place (cell);
 CREATE INDEX street_cell ON street (cell);
-CREATE INDEX range_street ON range (street);
+CREATE INDEX range_street ON range (street_id);
 """
 
 POI_KEYS = ["amenity", "shop", "tourism", "leisure", "office", "craft", "healthcare", "historic"]
@@ -417,10 +417,13 @@ def build(args):
     streets = group_streets([(r[0], r[1], r[2], r[3], r[4], r[5], r[6], c, co) for r, c, co in zip(w, city, county)])
 
     log("TIGER address ranges")
-    ranges, extra_streets, matched = tiger_ranges(tiger, streets, labeller, county_id)
+    range_count, extra_streets, matched = tiger_ranges(tiger, streets, labeller, county_id)
     streets += extra_streets
     batch = []
-    for rowid, s in enumerate(sorted(streets, key=lambda s: (s["name"], s["city"] or "")), 1):
+    ranges = []
+    for rowid, s in enumerate(sorted(streets, key=lambda s: (s["name"], s["city"] or "", s["lat"])), 1):
+        for postcode, a, b, side, parity, geom in sorted(s["ranges"], key=lambda r: (min(r[1], r[2]), r[3])):
+            ranges.append((rowid, postcode, a, b, side, parity, geom))
         batch.append((rowid, s["name"], s["city"], s["county"], to_int(s["bbox"][1]), to_int(s["bbox"][0]),
                       to_int(s["bbox"][3]), to_int(s["bbox"][2]), to_int(s["lat"]), to_int(s["lon"]),
                       cell(s["lat"], s["lon"])))
@@ -428,9 +431,9 @@ def build(args):
     db.executemany("INSERT INTO street VALUES (?,?,?,?,?,?,?,?,?,?,?)", batch)
     counts["street"] = len(batch)
     counts["street_from_tiger"] = len(extra_streets)
-    ranges.sort(key=lambda r: (r[0], r[1] or "", r[3]))
-    db.executemany("INSERT INTO range (street, city, postcode, from_number, to_number, side, parity, geom) "
-                   "VALUES (?,?,?,?,?,?,?,?)", ranges)
+    db.executemany("INSERT INTO range (street_id, postcode, from_number, to_number, side, parity, geom) "
+                   "VALUES (?,?,?,?,?,?,?)", ranges)
+    assert len(ranges) == range_count
     counts["range"] = len(ranges)
     counts["tiger_segments"] = len(tiger)
     counts["tiger_segments_matched"] = matched
@@ -469,10 +472,9 @@ def group_streets(ways):
     """Named street ways -> one street per name, city and ~5 km square."""
     groups = defaultdict(list)
     for name, mx, my, x0, y0, x1, y1, city, county in ways:
-        gx, gy = math.floor(mx / STREET_GROUP_DEG[0]), math.floor(my / STREET_GROUP_DEG[1])
-        groups[(name, city, gx, gy)].append((mx, my, x0, y0, x1, y1, county))
+        groups[group_key(name, city, mx, my)].append((mx, my, x0, y0, x1, y1, county))
     streets = []
-    for (name, city, _, _), members in groups.items():
+    for (name, city, gx, gy), members in groups.items():
         x0 = min(m[2] for m in members)
         y0 = min(m[3] for m in members)
         x1 = max(m[4] for m in members)
@@ -480,49 +482,63 @@ def group_streets(ways):
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         mid = min(members, key=lambda m: (m[0] - cx) ** 2 + (m[1] - cy) ** 2)
         streets.append({"name": name, "city": city, "county": mid[6], "bbox": (x0, y0, x1, y1),
-                        "lon": mid[0], "lat": mid[1]})
+                        "lon": mid[0], "lat": mid[1], "ranges": [],
+                        "key": (name, city, gx, gy)})
     return streets
 
 
+def group_key(name, city, mx, my):
+    return name, city, math.floor(mx / STREET_GROUP_DEG[0]), math.floor(my / STREET_GROUP_DEG[1])
+
+
 def tiger_ranges(tiger, streets, labeller, county_id):
-    """TIGER segments -> range rows named after the matching OSM street where there is one, plus
-    street rows for TIGER names with no OSM street nearby."""
+    """TIGER segments -> ranges, each attached to the OSM street row it matches (by name, nearby), or
+    to a new street row made from TIGER segments with no OSM street nearby."""
     if not tiger:
-        return [], [], 0
+        return 0, [], 0
     by_key = defaultdict(list)
     for s in streets:
         by_key[name_key(s["name"])].append(s)
     mids = [r["coords"][len(r["coords"]) // 2] for r in tiger]
     city, county = labeller.label([m[0] for m in mids], [m[1] for m in mids])
     county = county_id(county)
-    ranges, unmatched, matched = [], [], 0
+    unmatched, unmatched_ranges, matched, count = [], [], 0, 0
     for r, (mx, my), c, co in zip(tiger, mids, city, county):
         name = r["name"]
         street = None
+        best = None
         for s in by_key.get(name_key(name), ()):
             x0, y0, x1, y1 = s["bbox"]
             if x0 - TIGER_MATCH_DEG <= mx <= x1 + TIGER_MATCH_DEG and y0 - TIGER_MATCH_DEG <= my <= y1 + TIGER_MATCH_DEG:
-                street = s["name"]
-                break
-        if street:
-            matched += 1
-        else:
-            street = name
-            xs = [p[0] for p in r["coords"]]
-            ys = [p[1] for p in r["coords"]]
-            unmatched.append((name, mx, my, min(xs), min(ys), max(xs), max(ys), c, co))
+                # Of several pieces of the street, the one whose box is nearest the segment.
+                d = max(x0 - mx, 0, mx - x1) + max(y0 - my, 0, my - y1)
+                if best is None or d < best:
+                    street, best = s, d
         line = LineString(r["coords"]).simplify(0.00001)
         geom = encode_line(list(line.coords))
+        sides = []
         for side in ("l", "r"):
             a, b = r.get(side + "f"), r.get(side + "t")
             if a is None or b is None:
                 continue
             parity = parity_name(r.get("p" + side), a, b)
-            ranges.append((street, c, r.get("z" + side), a, b, side.upper(), parity, geom))
-    log(f"TIGER: {matched:,} of {len(tiger):,} segments matched to an OpenStreetMap street; "
-        f"{len(ranges):,} ranges")
+            sides.append((r.get("z" + side), a, b, side.upper(), parity, geom))
+        count += len(sides)
+        if street:
+            matched += 1
+            street["ranges"] += sides
+        else:
+            xs = [p[0] for p in r["coords"]]
+            ys = [p[1] for p in r["coords"]]
+            unmatched.append((name, mx, my, min(xs), min(ys), max(xs), max(ys), c, co))
+            unmatched_ranges.append((group_key(name, c, mx, my), sides))
     extra = group_streets(unmatched)
-    return ranges, extra, matched
+    by_group = {s["key"]: s for s in extra}
+    for key, sides in unmatched_ranges:
+        by_group[key]["ranges"] += sides
+    log(f"TIGER: {matched:,} of {len(tiger):,} segments matched to an OpenStreetMap street; "
+        f"{count:,} ranges")
+    return count, extra, matched
 
 
 def main():

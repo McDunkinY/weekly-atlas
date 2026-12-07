@@ -1,10 +1,82 @@
 {
   "sample": [
-    {"query": "1200 N Calispel St, Spokane", "table": ["addr", "range"], "near": [-117.4155, 47.6682], "within_m": 50},
-    {"query": "1200 North Calispel Street", "table": ["range"], "near": [-117.4155, 47.6682], "within_m": 50},
-    {"query": "1207 N Washington St", "table": ["addr"], "near": [-117.41695, 47.66835], "within_m": 1},
-    {"query": "Riverfront Park", "table": ["poi"], "near": [-117.419, 47.6615], "within_m": 100},
-    {"query": "cafe spokane", "table": ["poi"], "near": [-117.4170, 47.6690], "within_m": 1},
-    {"query": "5 Rural Rd Outside Town", "table": ["addr"], "near": [-117.4850, 47.7350], "within_m": 1}
+    {
+      "query": "1200 N Calispel St, Spokane",
+      "table": [
+        "addr",
+        "range"
+      ],
+      "near": [
+        -117.4155,
+        47.6682
+      ],
+      "within_m": 50
+    },
+    {
+      "query": "1200 North Calispel Street",
+      "table": [
+        "range"
+      ],
+      "near": [
+        -117.4155,
+        47.6682
+      ],
+      "within_m": 50
+    },
+    {
+      "query": "1207 N Washington St",
+      "table": [
+        "addr"
+      ],
+      "near": [
+        -117.41695,
+        47.66835
+      ],
+      "within_m": 1
+    },
+    {
+      "query": "Riverfront Park",
+      "table": [
+        "poi"
+      ],
+      "near": [
+        -117.419,
+        47.6615
+      ],
+      "within_m": 100
+    },
+    {
+      "query": "cafe spokane",
+      "table": [
+        "poi"
+      ],
+      "near": [
+        -117.417,
+        47.669
+      ],
+      "within_m": 1
+    },
+    {
+      "query": "5 Rural Rd Outside Town",
+      "table": [
+        "addr"
+      ],
+      "near": [
+        -117.485,
+        47.735
+      ],
+      "within_m": 1
+    },
+    {
+      "query": "50 Hidden Lane Spokane",
+      "table": [
+        "range"
+      ],
+      "near": [
+        -117.429,
+        47.68
+      ],
+      "within_m": 20
+    }
   ]
 }

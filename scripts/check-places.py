@@ -24,8 +24,6 @@ import sys
 
 from places_common import CODE_TABLES, COORD_SCALE, decode_line, tokens
 
-RANGE_NEAR_STREET_DEG = 0.02  # a range belongs to a street row if it is this close to its box
-
 
 def metres(lon1, lat1, lon2, lat2):
     x = math.radians(lon2 - lon1) * math.cos(math.radians((lat1 + lat2) / 2))
@@ -76,24 +74,16 @@ def interpolate(db, number, words):
     """House number `number` on the streets matching `words`, placed along their address ranges."""
     out = []
     for _, sid in fts(db, words, table="street", limit=50):
-        s = db.execute("SELECT name, city, min_lon, min_lat, max_lon, max_lat FROM street WHERE id = ?",
-                       (sid,)).fetchone()
-        name, city = s[0], s[1]
-        x0, y0, x1, y1 = (v / COORD_SCALE for v in s[2:])
-        for street, rcity, postcode, a, b, side, parity, geom in db.execute(
-                "SELECT street, city, postcode, from_number, to_number, side, parity, geom FROM range "
-                "WHERE street = ? AND ? BETWEEN min(from_number, to_number) AND max(from_number, to_number)",
-                (name, number)):
+        name, city = db.execute("SELECT name, city FROM street WHERE id = ?", (sid,)).fetchone()
+        for postcode, a, b, side, parity, geom in db.execute(
+                "SELECT postcode, from_number, to_number, side, parity, geom FROM range "
+                "WHERE street_id = ? AND ? BETWEEN min(from_number, to_number) AND max(from_number, to_number)",
+                (sid, number)):
             if parity == "odd" and number % 2 == 0 or parity == "even" and number % 2 == 1:
                 continue
-            coords = decode_line(geom)
-            mx, my = coords[len(coords) // 2]
-            d = RANGE_NEAR_STREET_DEG
-            if not (x0 - d <= mx <= x1 + d and y0 - d <= my <= y1 + d):
-                continue
             t = 0.5 if a == b else (number - a) / (b - a)
-            lon, lat = point_along(coords, t)
-            out.append({"table": "range", "number": str(number), "street": street, "city": rcity or city,
+            lon, lat = point_along(decode_line(geom), t)
+            out.append({"table": "range", "number": str(number), "street": name, "city": city,
                         "postcode": postcode, "side": side, "lat": lat, "lon": lon})
     return out
 
@@ -121,14 +111,14 @@ def explain(db, query):
         name, city, lat, lon = db.execute("SELECT name, city, lat, lon FROM street WHERE id = ?", (sid,)).fetchone()
         print(f"     street: {name}, {city} at {lat / COORD_SCALE:.5f},{lon / COORD_SCALE:.5f}")
         for a, b, side, parity, geom in db.execute(
-                "SELECT from_number, to_number, side, parity, geom FROM range WHERE street = ? "
-                "ORDER BY min(from_number, to_number) LIMIT 40", (name,)):
+                "SELECT from_number, to_number, side, parity, geom FROM range WHERE street_id = ? "
+                "ORDER BY min(from_number, to_number) LIMIT 40", (sid,)):
             x, y = decode_line(geom)[0]
             print(f"       range {a}-{b} {side} {parity} at {y:.5f},{x:.5f}")
-    for street, a, b in db.execute(
-            "SELECT street, from_number, to_number FROM range WHERE street LIKE ? LIMIT 20",
-            (f"%{max(words, key=len)}%",)):
-        print(f"     range named {street}: {a}-{b}")
+    for street, city, a, b in db.execute(
+            "SELECT s.name, s.city, r.from_number, r.to_number FROM range r JOIN street s ON s.id = r.street_id "
+            "WHERE s.name LIKE ? LIMIT 20", (f"%{max(words, key=len)}%",)):
+        print(f"     range on {street}, {city}: {a}-{b}")
 
 
 def label(r):
@@ -176,7 +166,8 @@ def run_checks(db, args):
     hit = 0
     for i in ids:
         street, city, a, b, parity, geom = db.execute(
-            "SELECT street, city, from_number, to_number, parity, geom FROM range WHERE id = ?", (i,)).fetchone()
+            "SELECT s.name, s.city, r.from_number, r.to_number, r.parity, r.geom FROM range r "
+            "JOIN street s ON s.id = r.street_id WHERE r.id = ?", (i,)).fetchone()
         n = (a + b) // 2
         if parity == "odd" and n % 2 == 0 or parity == "even" and n % 2 == 1:
             n += 1 if n < max(a, b) else -1

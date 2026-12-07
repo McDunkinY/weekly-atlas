@@ -15,8 +15,12 @@ import gzip, json, sys
 row = {"tlid": 1, "name": "N Calispel St", "lf": 1201, "lt": 1299, "zl": "99201", "pl": "O",
        "rf": 1200, "rt": 1298, "zr": "99201", "pr": "E",
        "coords": [[-117.4155, 47.6680], [-117.4155, 47.6690]]}
+# And a street OpenStreetMap doesn't have: it becomes a street row of its own.
+hidden = {"tlid": 2, "name": "Hidden Ln", "rf": 2, "rt": 98, "pr": "E",
+          "coords": [[-117.4300, 47.6800], [-117.4280, 47.6800]]}
 with gzip.open(sys.argv[1], "wt") as f:
     f.write(json.dumps(row) + "\n")
+    f.write(json.dumps(hidden) + "\n")
 PY
 python3 "$root/scripts/build-places.py" --pbf "$work/sample.osm.pbf" --boundaries "$work/boundaries.osm.pbf" \
   --relations "$work/relations.osm.pbf" --area "$here/sample.poly" --tiger "$work/sample-addrfeat-2025.jsonl.gz" \
