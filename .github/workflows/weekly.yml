@@ -29,7 +29,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: weekly-build
+  # TEMPORARY: own group, so this dry run doesn't wait behind (or cancel) other weekly-build runs.
+  group: places-dry-run
   cancel-in-progress: false
 
 env:
