@@ -444,8 +444,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Install osmium and pigz
-        run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool pigz
+      - name: Install osmium
+        run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tools
@@ -477,24 +477,6 @@ jobs:
           df -h /
       - name: Build and check
         run: scripts/build-state.sh "${{ matrix.state.id }}" "${{ matrix.state.neighbours }}" "${{ matrix.state.check_point }}"
-      # The routing packs are built from the same extracts, after the map, and are published or carried
-      # forward on its own: one failing doesn't hold back the other.
-      - if: ${{ !cancelled() && matrix.state.routing }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: valhalla-timezones
-          path: data/valhalla
-      - name: Build and check the routing packs
-        if: ${{ !cancelled() && matrix.state.routing }}
-        env:
-          BUILT: ${{ needs.prepare.outputs.built }}
-        run: |
-          python3 -m venv data/venv
-          data/venv/bin/pip install --quiet -r routing/requirements.txt
-          export PATH="$PWD/data/venv/bin:$PATH"
-          . routing/valhalla.env
-          docker pull --quiet "$VALHALLA_IMAGE"
-          scripts/build-routing.sh "${{ matrix.state.id }}" "${{ matrix.state.neighbours }}" "${{ matrix.state.check_point }}"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -503,12 +485,79 @@ jobs:
           retention-days: 3
           compression-level: 0
 
+  # The routing packs: one Valhalla graph of every extract at once (the whole US) per profile, and
+  # every state's pack cut from it, so packs of the same week combine across state lines. Measured
+  # on a standard runner (2026-12-06): about 3 hours, 7 GB of memory and 95 GB of disk at the peak.
+  routing:
+    needs: [prepare, extracts]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.routing != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [full, drive]
+    name: routing (${{ matrix.profile }})
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache /usr/local/share/boost \
+            /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium /usr/local/lib/node_modules || true
+          sudo docker image prune --all --force >/dev/null || true
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install osmium and pigz
+        run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool pigz
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: valhalla-timezones
+          path: data/valhalla
+      # Every extract this run has (each state and its neighbours, normally all of them).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: extract-*
+          path: data/extracts-dl
+          merge-multiple: true
+      - name: Arrange extracts
+        run: |
+          for f in data/extracts-dl/*; do
+            name="${f##*/}"; id="${name%%.*}"
+            mkdir -p "data/extracts/$id" && mv "$f" "data/extracts/$id/"
+          done
+          for id in ${{ needs.prepare.outputs.routing }}; do
+            test -s "data/extracts/$id/$id.osm.pbf" || { echo "::error::extract for $id is missing"; exit 1; }
+          done
+          du -sh data/extracts
+          df -h /
+      - name: Build and check the routing packs
+        env:
+          BUILT: ${{ needs.prepare.outputs.built }}
+          GRAPH_ID: us-${{ needs.prepare.outputs.tag }}
+        run: |
+          python3 -m venv data/venv
+          data/venv/bin/pip install --quiet -r routing/requirements.txt
+          export PATH="$PWD/data/venv/bin:$PATH"
+          . routing/valhalla.env
+          docker pull --quiet "$VALHALLA_IMAGE"
+          scripts/build-routing.sh "${{ matrix.profile }}" "${{ needs.prepare.outputs.routing }}"
+      - if: ${{ !cancelled() }}
+        run: df -h /
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: routing-${{ matrix.profile }}
+          path: dist/
+          retention-days: 3
+          compression-level: 0
+
   publish:
-    needs: [prepare, extracts, build]
+    needs: [prepare, extracts, build, routing]
     if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ubuntu-latest
     # Every state's map and routing packs pass through here twice (downloaded from the build jobs, then
-    # uploaded to the release): about 30 GB each way.
+    # uploaded to the release): about 33 GB each way.
     timeout-minutes: 300
     permissions:
       contents: write # create releases and delete old ones; nothing else
@@ -531,6 +580,11 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: state-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: routing-*
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -582,7 +636,7 @@ jobs:
             gh release create "$TAG" release/* --title "$TAG" --notes-file release-notes.md \
               --latest --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"
           fi
-      # With every state, a release is about 30 GB: 11 GB of maps and the rest routing packs.
+      # With every state, a release is about 33 GB: 11 GB of maps and the rest routing packs.
       - name: Keep the last ${{ env.KEEP_RELEASES }} weekly releases
         if: env.PUBLISH == 'true'
         env:
@@ -606,6 +660,7 @@ jobs:
             release/states.geojson
             release/SHA256SUMS
             release/*-valhalla.json
+            dist/routing-*.json
             release-notes.md
             borders.json
           retention-days: 7

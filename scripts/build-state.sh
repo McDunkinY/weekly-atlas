@@ -48,7 +48,6 @@ osmium merge --overwrite -o "$work/all-versions.osm.pbf" "${inputs[@]}"
 osmium time-filter --overwrite -o "$work/merged.osm.pbf" "$work/all-versions.osm.pbf"
 rm -f "$work/all-versions.osm.pbf"
 ls -la "$work/merged.osm.pbf"
-# The neighbours' extracts are kept: build-routing.sh cuts the routing pack's border strip from them.
 echo "::endgroup::"
 
 # Leave a few GB of the runner's memory for the OS page cache, which Planetiler leans on.
