@@ -8,8 +8,11 @@
       writes data/tiger/<id>-addrfeat-2025.jsonl.gz for each state
 
 ADDRFEAT is published as one zipped shapefile per county. `states` downloads every county of each
-state and writes one gzipped JSON line per street segment that has a house number range. A state
-whose download fails is skipped with a warning (exit 1 only if every state failed):
+state and writes one gzipped JSON line per street segment that has a house number range. A county
+the Census Bureau won't serve (its site sometimes answers "Request Rejected" for one file, again and
+again) is left out with a warning, and <id>.incomplete lists such counties: the file is good to build
+with but shouldn't be stored as the state's ranges for the year. Exits 1 only if nothing at all could
+be downloaded:
 
   {"tlid": ..., "name": "N Calispel St", "lf": 1201, "lt": 1299, "rf": 1200, "rt": 1298,
    "zl": "99201", "zr": "99201", "pl": "O", "pr": "E", "coords": [[lon, lat], ...]}
@@ -96,7 +99,12 @@ def number(v):
 
 
 def county_rows(year, name):
-    data = get(BASE.format(year=year) + name)
+    """(name, rows), or (name, None) if the county couldn't be downloaded."""
+    try:
+        data = get(BASE.format(year=year) + name, tries=4)
+    except Exception as e:
+        print(f"::warning::{name}: {e}", file=sys.stderr, flush=True)
+        return name, None
     time.sleep(PAUSE_S)
     with tempfile.NamedTemporaryFile(suffix=".zip") as tmp:
         tmp.write(data)
@@ -143,27 +151,32 @@ def fetch_states(ids, year, out_dir):
             out = out_dir / f"{sid}-addrfeat-{year}.jsonl.gz"
             tmp = Path(str(out) + ".part")
             total = 0
-            try:
-                with gzip.open(tmp, "wt", compresslevel=6) as f:
-                    for _, rows in pool.map(county_rows, [year] * len(names), names):
-                        for row in rows:
-                            f.write(json.dumps(row, separators=(",", ":")) + "\n")
-                        total += len(rows)
-            except Exception as e:
-                # Usually the Census Bureau turning us away. Keep what's done; this state waits.
-                tmp.unlink(missing_ok=True)
+            missing = []
+            with gzip.open(tmp, "wt", compresslevel=6) as f:
+                for name, rows in pool.map(county_rows, [year] * len(names), names):
+                    if rows is None:
+                        missing.append(name)
+                        continue
+                    for row in rows:
+                        f.write(json.dumps(row, separators=(",", ":")) + "\n")
+                    total += len(rows)
+            if len(missing) == len(names):
+                tmp.unlink()
                 failed.append(sid)
-                print(f"::warning::{sid}: TIGER/Line download failed, left for the next run: {e}",
+                print(f"::warning::{sid}: no county could be downloaded; left for the next run",
                       file=sys.stderr, flush=True)
-                # Once turned away, stop asking for more this run; the rest wait too.
-                rest = ids[ids.index(sid) + 1:]
-                failed += rest
-                if rest:
-                    print(f"::warning::not trying the rest this run: {' '.join(rest)}", file=sys.stderr)
-                break
+                continue
             tmp.rename(out)
-            print(f"{sid}: {len(names)} counties, {total:,} segments with address ranges -> {out} "
-                  f"({out.stat().st_size:,} bytes)", file=sys.stderr, flush=True)
+            marker = out_dir / f"{sid}.incomplete"
+            if missing:
+                # Used this run, but not stored: the next run tries the whole state again.
+                marker.write_text("\n".join(missing) + "\n")
+                print(f"::warning::{sid}: {len(missing)} of {len(names)} counties missing "
+                      f"({', '.join(missing)}); not stored, so the next run tries again", file=sys.stderr)
+            else:
+                marker.unlink(missing_ok=True)
+            print(f"{sid}: {len(names) - len(missing)} of {len(names)} counties, {total:,} segments with "
+                  f"address ranges -> {out} ({out.stat().st_size:,} bytes)", file=sys.stderr, flush=True)
     if failed:
         print(f"not downloaded: {' '.join(failed)}", file=sys.stderr)
     return failed
