@@ -565,6 +565,12 @@ release is about 29 GB. The largest files are California (full 666 MB, driving o
 (626 MB and 525 MB), well inside GitHub's 2 GB limit per file. California's whole job, map and both
 packs, took 43 minutes. GitHub doesn't limit a release's total size; 2 weekly releases are kept.
 
+The search files add less. In the first dry run (2026-12-07), Washington's came to 91 MB to download
+and 336 MB unpacked (2.0 million address points and 1.0 million house number ranges, counting the
+25 km past the state line, which takes in Portland), and took 4 minutes to build. The TIGER/Line
+ranges for every state are downloaded once a year, about 3,200 county files; the first time, that
+holds the week's builds back by a couple of hours.
+
 If a state ever outgrows a standard runner, set `"runner"` for it in `catalog.json` to a larger one,
 after checking with a dry run (*Publish* unticked, the state's id in *Try states*).
 

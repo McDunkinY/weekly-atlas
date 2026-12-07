@@ -1,9 +1,6 @@
 name: Weekly build
 
 on:
-  # TEMPORARY (dry run of the search file on Washington): remove before merging.
-  push:
-    branches: [feature/offline-search]
   schedule:
     - cron: "0 6 * * 0" # Sunday 06:00 UTC
   workflow_dispatch:
@@ -29,8 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  # TEMPORARY: own group, so this dry run doesn't wait behind (or cancel) other weekly-build runs.
-  group: places-dry-run
+  group: weekly-build
   cancel-in-progress: false
 
 env:
