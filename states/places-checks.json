@@ -1,0 +1,28 @@
+{
+  "_comment": "Known searches each state's search file must pass every week (scripts/check-places.py), on top of the sampled checks. query: what someone types; table: which kinds of result count (addr, range, poi, place, street); near: [lon, lat] where the result should be; within_m: how far from it it may be. Of the matches, the one nearest `near` is used, as an app ranks by distance from the car.",
+  "washington": [
+    {
+      "query": "1200 N Calispel St, Spokane",
+      "table": [
+        "addr",
+        "range"
+      ],
+      "near": [
+        -117.4155,
+        47.6682
+      ],
+      "within_m": 250
+    },
+    {
+      "query": "Riverfront Park",
+      "table": [
+        "poi"
+      ],
+      "near": [
+        -117.4196,
+        47.661
+      ],
+      "within_m": 1500
+    }
+  ]
+}

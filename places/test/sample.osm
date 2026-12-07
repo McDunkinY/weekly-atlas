@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A made-up corner of Spokane for testing the search file build (places/test/run.sh). -->
+<osm version="0.6" generator="hand">
+  <!-- county square -->
+  <node id="1" version="1" lat="47.60" lon="-117.50"/>
+  <node id="2" version="1" lat="47.60" lon="-117.30"/>
+  <node id="3" version="1" lat="47.75" lon="-117.30"/>
+  <node id="4" version="1" lat="47.75" lon="-117.50"/>
+  <!-- city square -->
+  <node id="5" version="1" lat="47.64" lon="-117.45"/>
+  <node id="6" version="1" lat="47.64" lon="-117.38"/>
+  <node id="7" version="1" lat="47.70" lon="-117.38"/>
+  <node id="8" version="1" lat="47.70" lon="-117.45"/>
+  <!-- North Calispel Street, no address points on it -->
+  <node id="10" version="1" lat="47.6660" lon="-117.4155"/>
+  <node id="11" version="1" lat="47.6700" lon="-117.4155"/>
+  <node id="12" version="1" lat="47.6740" lon="-117.4155"/>
+  <!-- North Washington Street -->
+  <node id="20" version="1" lat="47.6660" lon="-117.4175"/>
+  <node id="21" version="1" lat="47.6740" lon="-117.4175"/>
+  <!-- park -->
+  <node id="30" version="1" lat="47.6600" lon="-117.4220"/>
+  <node id="31" version="1" lat="47.6600" lon="-117.4160"/>
+  <node id="32" version="1" lat="47.6630" lon="-117.4160"/>
+  <node id="33" version="1" lat="47.6630" lon="-117.4220"/>
+  <!-- tagged nodes -->
+  <node id="40" version="1" lat="47.66835" lon="-117.41695">
+    <tag k="addr:housenumber" v="1207"/>
+    <tag k="addr:street" v="North Washington Street"/>
+    <tag k="addr:postcode" v="99201"/>
+  </node>
+  <node id="41" version="1" lat="47.6690" lon="-117.4170">
+    <tag k="amenity" v="cafe"/>
+    <tag k="name" v="Calispel Coffee"/>
+    <tag k="addr:housenumber" v="1300"/>
+    <tag k="addr:street" v="North Washington Street"/>
+  </node>
+  <node id="42" version="1" lat="47.6588" lon="-117.4260">
+    <tag k="place" v="city"/>
+    <tag k="name" v="Spokane"/>
+    <tag k="population" v="228989"/>
+  </node>
+  <node id="43" version="1" lat="47.7400" lon="-117.4900">
+    <tag k="place" v="village"/>
+    <tag k="name" v="Outside Town"/>
+  </node>
+  <node id="44" version="1" lat="47.7350" lon="-117.4850">
+    <tag k="addr:housenumber" v="5"/>
+    <tag k="addr:street" v="Rural Road"/>
+  </node>
+  <way id="100" version="1">
+    <nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/>
+  </way>
+  <way id="101" version="1">
+    <nd ref="5"/><nd ref="6"/><nd ref="7"/><nd ref="8"/><nd ref="5"/>
+  </way>
+  <way id="102" version="1">
+    <nd ref="10"/><nd ref="11"/><nd ref="12"/>
+    <tag k="highway" v="residential"/>
+    <tag k="name" v="North Calispel Street"/>
+  </way>
+  <way id="103" version="1">
+    <nd ref="20"/><nd ref="21"/>
+    <tag k="highway" v="residential"/>
+    <tag k="name" v="North Washington Street"/>
+  </way>
+  <way id="104" version="1">
+    <nd ref="30"/><nd ref="31"/><nd ref="32"/><nd ref="33"/><nd ref="30"/>
+    <tag k="leisure" v="park"/>
+    <tag k="name" v="Spokane's Riverfront Park"/>
+  </way>
+  <relation id="200" version="1">
+    <member type="way" ref="100" role="outer"/>
+    <tag k="type" v="boundary"/>
+    <tag k="boundary" v="administrative"/>
+    <tag k="admin_level" v="6"/>
+    <tag k="name" v="Spokane County"/>
+  </relation>
+  <relation id="201" version="1">
+    <member type="way" ref="101" role="outer"/>
+    <tag k="type" v="boundary"/>
+    <tag k="boundary" v="administrative"/>
+    <tag k="admin_level" v="8"/>
+    <tag k="name" v="Spokane"/>
+  </relation>
+</osm>

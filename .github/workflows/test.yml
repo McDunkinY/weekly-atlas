@@ -25,3 +25,9 @@ jobs:
       - run: scripts/fetch-planetiler.sh
       - run: mvn -B -f profile/pom.xml verify
       - run: python3 scripts/plan.py
+      - name: Search file build on a made-up sample
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
+          python3 -m venv /tmp/venv-places
+          /tmp/venv-places/bin/pip install --quiet -r places/requirements.txt
+          PATH="/tmp/venv-places/bin:$PATH" places/test/run.sh
