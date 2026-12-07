@@ -1,9 +1,6 @@
 name: Weekly build
 
 on:
-  # TEMPORARY (dry run of the Dakotas' search files): remove before merging.
-  push:
-    branches: [fix/rural-ranges]
   schedule:
     - cron: "0 6 * * 0" # Sunday 06:00 UTC
   workflow_dispatch:
@@ -29,8 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  # TEMPORARY: own group for the dry run.
-  group: places-dry-run
+  group: weekly-build
   cancel-in-progress: false
 
 env:
