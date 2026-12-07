@@ -15,6 +15,10 @@ dist/<id>.routing.json, dist/<id>-valhalla.tar.gz (full) and dist/<id>-valhalla-
 Valhalla version (routing/valhalla.env), because apps must run the version the pack was built with.
 Otherwise the state is published without that pack that week. release/<id>-valhalla.json lists the
 state's published packs.
+
+Offline search files (states/places.txt) too: dist/<id>.places.json and dist/<id>-places.sqlite.gz.
+A file that failed its checks is carried forward only if last week's has the same schema
+(places/places.env), because apps read the tables by that layout.
 """
 import argparse
 import hashlib
@@ -40,9 +44,9 @@ def read_env(path):
     return env
 
 
-def routing_states():
+def routing_states(name="routing.txt"):
     ids = []
-    for line in (ROOT / "states" / "routing.txt").read_text().splitlines():
+    for line in (ROOT / "states" / name).read_text().splitlines():
         line = line.split("#", 1)[0].strip()
         if line:
             ids.append(line)
@@ -148,6 +152,95 @@ def routing_packs(sid, dist, out, latest, previous_entry, valhalla):
     return packs, built, carried, missing
 
 
+def places_part(sid, dist, out, latest, previous_entry, schema):
+    """This week's search file for a state, or last week's if this week's failed and has the same
+    schema. Returns (part or None, "built" | "carried" | "missing")."""
+    result_file = dist / f"{sid}.places.json"
+    if result_file.exists():
+        r = json.loads(result_file.read_text())
+        if r["failures"]:
+            print(f"::warning::{sid} {r['file']} failed its checks: {'; '.join(r['failures'])}")
+        elif r["schema"] != schema:
+            print(f"::warning::{sid} {r['file']} has schema {r['schema']}, not {schema}")
+        else:
+            src = dist / r["file"]
+            if sha256(src) != r["sha256"]:
+                sys.exit(f"{sid}: {r['file']} checksum changed between build and publish")
+            shutil.move(src, out / r["file"])
+            return {
+                "file": r["file"],
+                "bytes": r["bytes"],
+                "unpacked_bytes": r["unpacked_bytes"],
+                "sha256": r["sha256"],
+                "format": "sqlite-fts4-gz",
+                "attribution": "© OpenStreetMap contributors; US Census Bureau TIGER/Line",
+                "schema": r["schema"],
+                "osm_date": r["osm_date"],
+                "tiger_year": r["tiger_year"],
+                "built": r["built"],
+                "buffer_km": r["buffer_km"],
+                "rows": {k: r["rows"][k] for k in ("addr", "range", "poi", "place", "street") if k in r["rows"]},
+            }, "built"
+    else:
+        print(f"::warning::{sid}: no search file was built this week")
+    old = ((previous_entry or {}).get("parts") or {}).get("places")
+    if not old:
+        print(f"::warning::{sid}: no earlier search file to carry forward; published without one")
+        return None, "missing"
+    if old.get("schema") != schema:
+        print(f"::warning::{sid}: last week's {old['file']} has schema {old.get('schema')}, not {schema}; "
+              "not carried forward")
+        return None, "missing"
+    print(f"{sid}: carrying forward last week's {old['file']} ({old['osm_date']})")
+    dest = out / old["file"]
+    fetch(latest + old["file"], dest)
+    if sha256(dest) != old["sha256"]:
+        sys.exit(f"{sid}: last week's {old['file']} doesn't match last week's index.json")
+    old = dict(old)
+    old["carried_forward"] = True
+    return old, "carried"
+
+
+def places_notes(states, base, tag, missing, catalog, buffer_km):
+    with_places = [s for s in states if s["parts"].get("places")]
+    if not with_places and not missing:
+        return []
+    rows = []
+    for s in with_places:
+        p = s["parts"]["places"]
+        note = " (last week's, this week's build failed)" if p.get("carried_forward") else ""
+        n = p.get("rows", {})
+        rows.append(
+            f"| {s['name']} | [`{p['file']}`]({base}/download/{tag}/{p['file']}) | "
+            f"{human(p['bytes'])} ({p['bytes']:,} bytes) | {human(p['unpacked_bytes'])} | "
+            f"{n.get('addr', 0):,} | {n.get('range', 0):,} | {p['osm_date']}, TIGER/Line {p.get('tiger_year')}{note} |"
+        )
+    notes = [
+        "### Offline search",
+        "",
+        f"Each state's addresses, places, businesses and streets, plus about {buffer_km} km into its "
+        "neighbours, as a gzipped SQLite file with a full-text (FTS4) index, for searching on the device "
+        "with no server. House numbers that OpenStreetMap doesn't have are placed along the street from "
+        "US Census Bureau TIGER/Line address ranges. See the README for the tables.",
+        "",
+        "| State | File | Download | Unpacked | Address points | House number ranges | Data from |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+        *rows,
+    ]
+    if missing:
+        notes += ["", "Search files missing this week (failed, nothing with this schema to carry forward): "
+                  + ", ".join(catalog[sid]["name"] for sid in missing)]
+    notes += [
+        "",
+        "Search data © OpenStreetMap contributors, under the ODbL, with address ranges from the US Census "
+        "Bureau's TIGER/Line Shapefiles (public domain; this project is not endorsed by the Census "
+        "Bureau). Placed house numbers are estimates: **don't rely on them for emergencies or navigation "
+        "safety**.",
+        "",
+    ]
+    return notes
+
+
 def write_manifest(sid, packs, out, tz):
     """<id>-valhalla.json: the state's published routing packs, as listed in index.json."""
     manifest = {
@@ -238,6 +331,9 @@ def main():
     routing_env = read_env(ROOT / "routing" / "valhalla.env")
     valhalla = routing_env["VALHALLA_VERSION"]
     want_routing = routing_states()
+    want_places = routing_states("places.txt")
+    places_env = read_env(ROOT / "places" / "places.env")
+    places_schema = int(places_env["PLACES_SCHEMA"])
 
     outlines = json.loads((out / "states.geojson").read_text())
     bbox = {f["properties"]["id"]: f["bbox"] for f in outlines["features"]}
@@ -252,6 +348,7 @@ def main():
 
     states, built, carried, missing = [], [], [], []
     routing_built, routing_carried, routing_missing = [], [], []
+    places_status = {"built": [], "carried": [], "missing": []}
     for sid in args.ids.split():
         info = catalog[sid]
         result_file = dist / f"{sid}.result.json"
@@ -283,6 +380,7 @@ def main():
         elif sid in previous_states:
             entry = json.loads(json.dumps(previous_states[sid]))
             entry["parts"].pop("routing", None)  # decided on its own below
+            entry["parts"].pop("places", None)
             entry["carried_forward"] = True
             part = entry["parts"]["map"]
             dest = out / part["file"]
@@ -306,6 +404,11 @@ def main():
             routing_built += [(sid, p) for p in r_built]
             routing_carried += [(sid, p) for p in r_carried]
             routing_missing += [(sid, p) for p in r_missing]
+        if sid in want_places:
+            part, status = places_part(sid, dist, out, latest, previous_states.get(sid), places_schema)
+            if part:
+                entry["parts"]["places"] = part
+            places_status[status].append(sid)
         states.append(entry)
 
     if not built:
@@ -366,12 +469,16 @@ def main():
     banner, routing_section = routing_notes(states, previous, valhalla, routing_env["ROUTING_BUFFER_KM"], base, args.tag,
                                             routing_missing, catalog)
     after = next(i for i, l in enumerate(notes) if l.startswith("Apps should read")) + 2
-    notes = banner + notes[:after] + routing_section + notes[after:]
+    places_section = places_notes(states, base, args.tag, places_status["missing"], catalog,
+                                  places_env["PLACES_BUFFER_KM"])
+    notes = banner + notes[:after] + routing_section + places_section + notes[after:]
     Path("release-notes.md").write_text("\n".join(notes) + "\n")
 
     print(json.dumps(index, indent=2))
     print(f"built: {built}, carried forward: {carried}, left out: {missing}")
     print(f"routing packs built: {routing_built}, carried forward: {routing_carried}, left out: {routing_missing}")
+    print(f"search files built: {places_status['built']}, carried forward: {places_status['carried']}, "
+          f"left out: {places_status['missing']}")
 
 
 if __name__ == "__main__":

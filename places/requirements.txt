@@ -1,0 +1,6 @@
+# For scripts/build-places.py and scripts/fetch-tiger.py (offline search files).
+osmium==4.3.2
+shapely==2.2.0
+pyproj==3.8.0
+numpy==2.5.5
+pyshp==3.1.11

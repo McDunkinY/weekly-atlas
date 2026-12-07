@@ -10,7 +10,9 @@ work on it unchanged.
 
 Every state also gets offline **routing packs**: the state's road network as
 [Valhalla](https://github.com/valhalla/valhalla) routing tiles, for turn-by-turn directions on the
-device. See [Routing packs](#routing-packs).
+device. See [Routing packs](#routing-packs). And every state gets an offline **search file**: its
+addresses, places, businesses and streets in one SQLite file, so an app can turn "1200 N Calispel St"
+or "Riverfront Park" into a point with no server. See [Offline search](#offline-search).
 
 > **Independent project.** OpenStreetMap is a trademark of the OpenStreetMap Foundation. This project
 > is not endorsed by or affiliated with the OpenStreetMap Foundation, nor with OpenMapTiles, MapTiler,
@@ -45,6 +47,7 @@ Every week's release holds:
 | `<state>-valhalla.tar.gz` | The state's Valhalla routing tiles, full (driving, walking, cycling). See [Routing packs](#routing-packs). |
 | `<state>-valhalla-drive.tar.gz` | The same, driving only, and smaller. |
 | `<state>-valhalla.json` | The state's routing manifest: both packs, with Valhalla version, dates and sizes. |
+| `<state>-places.sqlite.gz` | The state's offline search file. See [Offline search](#offline-search). |
 | `states.geojson` | A simplified outline of each state, to tell which state a point is in. |
 | `SHA256SUMS` | Checksums of every file, for downloading by hand. |
 
@@ -156,6 +159,118 @@ isn't published; last week's is carried forward if it has the same Valhalla vers
 
 Directions built from these packs must credit OpenStreetMap (see [Attribution](#attribution)).
 
+## Offline search
+
+Each state in [`states/places.txt`](states/places.txt) (every state in the weekly build) gets a search
+file, `<state>-places.sqlite.gz`: a gzipped [SQLite](https://sqlite.org/) database with a full-text
+index, for turning what someone types into a point, on the device, with no server and nothing sent
+anywhere. Android and iOS read it with the SQLite they already have: it uses only FTS4 and ordinary
+tables and indexes (no R*Tree, no FTS5, no extensions).
+
+```
+https://github.com/McDunkinY/weekly-atlas/releases/latest/download/washington-places.sqlite.gz
+```
+
+Download it (resuming if interrupted), check `sha256`, unpack it (`gunzip`) and open it read-only.
+`unpacked_bytes` in `index.json` is its size once unpacked.
+
+**What's in it.** The state plus the same 25 km past its outline as the routing packs, so an address
+just across the state line is found too:
+
+- **Address points** from OpenStreetMap: every node, building and area with `addr:housenumber`
+  (its centre for a building or area).
+- **House number ranges** from the US Census Bureau's [TIGER/Line](https://www.census.gov/geographies/mapping-files/time-series/geo/tiger-line-file.html)
+  address features (ADDRFEAT): for each side of each street segment, the numbers that run along it.
+  They fill the gaps where OpenStreetMap has the street but not the houses (much of Spokane, for
+  example).
+- **Businesses and places of interest:** named shops, amenities, tourism, leisure (parks), offices,
+  crafts, healthcare, historic sites, stations, airports, peaks and similar.
+- **Towns, cities and neighbourhoods** (`place=*`), with population where tagged.
+- **Streets:** one row per street name per city, split into pieces about 5 km across, with a bounding
+  box and a middle point. A TIGER range is attached to the OpenStreetMap street piece it matches; a
+  TIGER street with no OpenStreetMap street nearby gets street rows of its own, so it can be found too.
+
+Every row has a `city`: its own `addr:city` if it has one, else the city boundary it is in
+(`boundary=administrative`, `admin_level` 8, or 7 where a state uses that), else the nearest town or
+village within about 8 km. Rows also have a `county` (`admin_level` 6).
+
+### Tables
+
+Coordinates are **integers in millionths of a degree** (`lat / 1e6` gives degrees). `cell` is a grid
+of 0.01° squares for finding what's near a point (see below).
+
+| Table | Columns |
+| --- | --- |
+| `addr` | `id`, `number`, `street`, `unit`, `city`, `county`, `postcode`, `lat`, `lon`, `cell` |
+| `range` | `id`, `street_id` (the `street` row it's on), `postcode`, `from_number`, `to_number`, `side` (`L` or `R`), `parity` (`odd`, `even` or `both`), `geom` |
+| `poi` | `id`, `name`, `kind` (e.g. `amenity=cafe`, `leisure=park`), `number`, `street`, `city`, `county`, `lat`, `lon`, `cell` |
+| `place` | `id`, `name`, `kind` (`city`, `town`, `village`, `hamlet`, `suburb`, `neighbourhood`, …), `population`, `county`, `lat`, `lon`, `cell` |
+| `street` | `id`, `name`, `city`, `county`, `min_lat`, `min_lon`, `max_lat`, `max_lon`, `lat`, `lon`, `cell` |
+| `county` | `id`, `name`: the `county` column of the other tables is this `id` |
+| `search` | FTS4 (`content=""`, `tokenize=unicode61`) over the text of every `addr`, `poi`, `place` and `street` row |
+| `meta` | `key`, `value`: `schema`, `state`, `osm_date`, `tiger_year`, `built`, `buffer_km`, `coord_scale`, `cell_degrees`, `attribution`, `licence` |
+
+**Search.** The `search` table's `docid` is `row id × 8 + table`, with table `1` = `addr`,
+`2` = `poi`, `3` = `place`, `4` = `street`. So `docid / 8` is the row id and `docid % 8` the table.
+Split the query into words, quote each, and match them all:
+
+```sql
+SELECT docid FROM search WHERE search MATCH '"1200" "n" "calispel" "st" "spokane"' LIMIT 200;
+-- as-you-type: put * on the last word: ... MATCH '"riverfront" "pa*"'
+```
+
+Each row's text is indexed with the other common spellings of its words, so the query needs no
+rewriting: "N Calispel St" and "North Calispel Street" find the same rows (North/N, Street/St,
+Avenue/Ave, Boulevard/Blvd, Saint/St, Mount/Mt, First/1st and the other common ones in
+[`places_common.py`](scripts/places_common.py)). A `poi` row's text also
+has its kind (`cafe`, `park`, `fast food`), so "coffee" won't find a café but "cafe" will.
+
+**House numbers along a street.** When the query starts with a number and no `addr` row has it, find
+the street without the number (`... AND docid % 8 = 4`), then its ranges:
+
+```sql
+SELECT from_number, to_number, parity, geom FROM range
+WHERE street_id = :street_row_id AND :n BETWEEN min(from_number, to_number) AND max(from_number, to_number);
+```
+
+Keep the ranges whose `parity` fits the number. Place the number at `(n - from_number) / (to_number - from_number)` of the way along
+`geom` (half way if they're equal). `geom` is the segment's points, as zigzag-encoded varints (LEB128):
+the first point's `lon`, `lat` in millionths of a degree, then each later point as the difference
+from the one before. [`scripts/places_common.py`](scripts/places_common.py) has the encoder and a
+ten-line decoder, and [`scripts/check-places.py`](scripts/check-places.py) a complete reference
+search (`check-places.py washington-places.sqlite --query "1200 N Calispel St, Spokane"`).
+
+TIGER leaves some blocks out (in Spokane, North Calispel Street has ranges for 900-1199 and 1300 up,
+but none for the 1200 block). When no range holds the number, the reference search places it between
+the nearest ranges below and above it on the same street, or at the end of the nearest one, if that's
+no more than 200 numbers away, and marks the result as approximate.
+
+**Near a point** ("what's here?", for a dropped pin or "Home"). A point's cell is
+`floor((lat + 90) / 0.01) × 36000 + floor((lon + 180) / 0.01)`, with lat and lon in degrees. Look
+in its cell and the 8 around it, nearest first:
+
+```sql
+SELECT * FROM addr WHERE cell IN (:c - 36001, :c - 36000, :c - 35999, :c - 1, :c, :c + 1,
+                                  :c + 35999, :c + 36000, :c + 36001);
+```
+
+(`poi`, `place` and `street` have `cell` too.)
+
+**Versions.** `schema` in `index.json` and in `meta` is the table layout (now `1`). Any change an app
+has to know about raises it, and a file is never carried forward across a change.
+
+**Checks.** Each week the file must: find 50 sampled OpenStreetMap addresses at their own point
+(at least 90%); place the middle number of 30 sampled house number ranges on its segment (at least
+80%); find 50 sampled businesses and places by name and city (at least 90%); pass the state's own
+searches in [`states/places-checks.json`](states/places-checks.json) (for Washington,
+"1200 N Calispel St, Spokane", which only the TIGER ranges either side of it can place, and
+"Riverfront Park"); and be no
+more than 30% smaller than last week's. A file that fails isn't published; last week's is carried
+forward if it has the same schema.
+
+Search results must credit OpenStreetMap (see [Attribution](#attribution)). Placed house numbers are
+estimates from the street's number range, not surveyed points.
+
 ## Attribution
 
 The data is © OpenStreetMap contributors, under the
@@ -184,12 +299,15 @@ Weekly Atlas is built from other people's open work:
 | [Natural Earth](https://www.naturalearthdata.com/) | Low-zoom land, lakes and boundaries | Public domain |
 | OpenMapTiles lake centerlines | Lake label placement | Derived from OpenStreetMap data |
 | [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder) | Time zones in the routing packs | [ODbL 1.0](https://github.com/evansiroky/timezone-boundary-builder/blob/master/LICENSE) (derived from OpenStreetMap data) |
+| [TIGER/Line Shapefiles](https://www.census.gov/geographies/mapping-files/time-series/geo/tiger-line-file.html), US Census Bureau | House number ranges (ADDRFEAT) in the search files | Public domain (US Government work) |
 | [Valhalla](https://github.com/valhalla/valhalla) | Building the routing packs (official Docker image) | [MIT](https://github.com/valhalla/valhalla/blob/master/COPYING) |
 | [Planetiler](https://github.com/onthegomap/planetiler) and its [OpenMapTiles profile](https://github.com/openmaptiles/planetiler-openmaptiles) | Building the tiles | Apache 2.0 and BSD-3-Clause |
 | [Osmium](https://osmcode.org/osmium-tool/) | Updating, cutting and merging extracts | GPL 3.0 (run as a tool, not distributed) |
 | [PMTiles](https://github.com/protomaps/PMTiles) by Protomaps | File format | BSD-3-Clause |
+| [pyosmium](https://osmcode.org/pyosmium/), [Shapely](https://shapely.readthedocs.io/), [pyshp](https://github.com/GeospatialPython/pyshp) | Building the search files | BSD-2-Clause, BSD-3-Clause, MIT |
+| [SQLite](https://sqlite.org/) | Search file format | Public domain |
 
-Planetiler, Osmium and Valhalla are downloaded at build time and are not part of this repository or
+Planetiler, Osmium, Valhalla and the Python libraries are downloaded at build time and are not part of this repository or
 its releases. The routing packs hold data built by Valhalla, not Valhalla itself; an app that routes on
 them ships its own Valhalla, under Valhalla's MIT licence.
 
@@ -323,7 +441,21 @@ attributes raises `extras` and is noted here.
             "file": "washington-valhalla-drive.tar.gz",
             "…": "the same fields"
           }
-        ]
+        ],
+        "places": {
+          "file": "washington-places.sqlite.gz",
+          "bytes": 70000000,
+          "unpacked_bytes": 280000000,
+          "sha256": "…",
+          "format": "sqlite-fts4-gz",
+          "attribution": "© OpenStreetMap contributors; US Census Bureau TIGER/Line",
+          "schema": 1,
+          "osm_date": "2026-12-06T20:21:02Z",
+          "tiger_year": 2025,
+          "built": "2026-12-07T06:00:00Z",
+          "buffer_km": 25,
+          "rows": { "addr": 2023277, "range": 900000, "poi": 151878, "place": 5671, "street": 219101 }
+        }
       }
     }
   ]
@@ -340,7 +472,7 @@ attributes raises `extras` and is noted here.
 | `states[].osm_date` | Time of the OpenStreetMap data in the file. |
 | `states[].bounds` | `[west, south, east, north]` of the state's outline, in degrees. |
 | `states[].carried_forward` | `true` when this week's build of the state failed its checks and last week's file was kept. Its `osm_date` is then a week older. |
-| `states[].parts` | The downloadable parts of the state: `map`, and `routing` for states with a routing pack. |
+| `states[].parts` | The downloadable parts of the state: `map`, `routing` for states with a routing pack, and `places` for states with a search file. |
 | `parts.map.file`, `bytes`, `sha256` | The file in this release, its size and checksum. |
 | `parts.map.schema`, `extras` | Format versions, see above. |
 | `parts.map.minzoom`, `maxzoom` | Zoom range. |
@@ -352,12 +484,18 @@ attributes raises `extras` and is noted here.
 | `parts.routing[].built`, `osm_date` | When the pack was built, and the time of its OpenStreetMap data. |
 | `parts.routing[].tiles`, `buffer_km` | Number of tiles, and how far past the state line the pack reaches. |
 | `parts.routing[].carried_forward` | `true` when this week's pack failed its checks and last week's was kept. |
+| `parts.places.file`, `bytes`, `sha256` | The `.sqlite.gz` in this release, its download size and checksum. |
+| `parts.places.unpacked_bytes` | Size of the SQLite file once unpacked. |
+| `parts.places.format`, `schema` | `sqlite-fts4-gz`, and the table layout version (see [Offline search](#offline-search)). |
+| `parts.places.osm_date`, `tiger_year`, `built` | Time of its OpenStreetMap data, the TIGER/Line year of its house number ranges, and when it was built. |
+| `parts.places.buffer_km`, `rows` | How far past the state line it reaches, and its row counts. |
+| `parts.places.carried_forward` | `true` when this week's file failed its checks and last week's was kept. |
 
 Each part, and each routing pack, is published or carried forward on its own: a state can have a fresh
-map and last week's routing pack. A state without routing packs has no `routing`.
+map and last week's routing pack. A state without routing packs has no `routing`, and one without a
+search file no `places`.
 
-Adding fields or parts is not a breaking change; apps should ignore what they don't know. A later part
-is planned for address search (`places`), so apps that only draw maps won't notice it.
+Adding fields or parts is not a breaking change; apps should ignore what they don't know.
 
 ## Known limits
 
@@ -400,8 +538,15 @@ state:
    the full pack and once for the driving-only pack, with the time zone database
    `valhalla_build_timezones` made once per Valhalla version. Compress each tile directory as a
    `.tar.gz` and check it as described in [Routing packs](#routing-packs).
-6. **Publish** one release for the week with `index.json`, `states.geojson`, `SHA256SUMS`, the state
-   files and the routing packs, and delete releases older than the last 2.
+6. **Search.** For the states in [`states/places.txt`](states/places.txt), cut the same 25 km area from
+   the merged extracts, keep what can be searched for (`osmium tags-filter`), and build the search file
+   with [`scripts/build-places.py`](scripts/build-places.py), adding the TIGER/Line house number ranges
+   of the state and its neighbours. Those change once a year: they are downloaded from the Census
+   Bureau only when a state has none yet or a newer TIGER/Line year is out, and kept in the
+   [`tiger-data`](https://github.com/McDunkinY/weekly-atlas/releases/tag/tiger-data) release. Check the
+   file as described in [Offline search](#offline-search).
+7. **Publish** one release for the week with `index.json`, `states.geojson`, `SHA256SUMS`, the state
+   files, the routing packs and the search files, and delete releases older than the last 2.
 
 The states that are built are listed one per line in [`states/build.txt`](states/build.txt). Every
 state's neighbours and check point are in [`states/catalog.json`](states/catalog.json).
@@ -420,13 +565,21 @@ release is about 29 GB. The largest files are California (full 666 MB, driving o
 (626 MB and 525 MB), well inside GitHub's 2 GB limit per file. California's whole job, map and both
 packs, took 43 minutes. GitHub doesn't limit a release's total size; 2 weekly releases are kept.
 
+The search files add less. In the first dry run (2026-12-07), Washington's came to 91 MB to download
+and 336 MB unpacked (2.0 million address points and 1.0 million house number ranges, counting the
+25 km past the state line, which takes in Portland), and took 4 minutes to build. The TIGER/Line
+ranges for every state are downloaded once a year, about 3,200 county files; the first time, that
+holds the week's builds back by a couple of hours.
+
 If a state ever outgrows a standard runner, set `"runner"` for it in `catalog.json` to a larger one,
 after checking with a dry run (*Publish* unticked, the state's id in *Try states*).
 
 ### Building locally
 
-You need Java 21 and osmium-tool, and for routing packs Docker and Python 3 with
-[`routing/requirements.txt`](routing/requirements.txt).
+You need Java 21 and osmium-tool, for routing packs Docker and Python 3 with
+[`routing/requirements.txt`](routing/requirements.txt), and for search files Python 3 with
+[`places/requirements.txt`](places/requirements.txt) (`scripts/fetch-tiger.py`, then
+`scripts/build-places.sh <state> "<neighbours>"`).
 
 ```sh
 scripts/fetch-planetiler.sh                # pinned Planetiler jar into build/
@@ -438,14 +591,17 @@ mvn -f profile/pom.xml package             # builds the profile and runs its tes
 **Trademarks.** OpenStreetMap is a trademark of the OpenStreetMap Foundation. This project uses
 OpenStreetMap data but is not endorsed by or affiliated with the OpenStreetMap Foundation.
 OpenMapTiles is a trademark of MapTiler AG, and GitHub is a trademark of GitHub, Inc. Neither is
-affiliated with this project. Names are used only to say where the data and formats come from.
+affiliated with this project. The search files use TIGER/Line data from the US Census Bureau, which
+neither endorses nor is affiliated with this project. Names are used only to say where the data and formats come from.
 
-**No warranty.** The map files, routing packs, `index.json`, `states.geojson` and the code are provided "as is",
+**No warranty.** The map files, routing packs, search files, `index.json`, `states.geojson` and the code are provided "as is",
 without warranty of any kind, express or implied. That includes accuracy, completeness, availability
 and fitness for a purpose. OpenStreetMap data is made by volunteers and can be wrong, missing or out
 of date. That applies to speed limits, one-way streets, signs, crossings and parking too. **Don't rely
 on these maps or on directions computed from the routing packs for navigation safety or
-emergencies.** Routes may be wrong, closed, unsafe or illegal. Obey road signs and local laws. In no event
+emergencies.** Routes may be wrong, closed, unsafe or illegal. Search results may be missing or in the
+wrong place, and house numbers placed from TIGER/Line ranges are estimates: don't rely on them to find
+someone in an emergency. Obey road signs and local laws. In no event
 will the maintainer be liable for any claim, damages or other liability arising from their use.
 
 **Share-alike.** The data is under the [ODbL](https://opendatacommons.org/licenses/odbl/1-0/). You may use

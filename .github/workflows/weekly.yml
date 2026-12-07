@@ -48,6 +48,8 @@ jobs:
       extracts: ${{ steps.plan.outputs.extracts }}
       ids: ${{ steps.plan.outputs.ids }}
       routing: ${{ steps.plan.outputs.routing }}
+      places: ${{ steps.plan.outputs.places }}
+      tiger: ${{ steps.plan.outputs.tiger }}
       tag: ${{ steps.date.outputs.tag }}
       built: ${{ steps.date.outputs.built }}
       week: ${{ steps.date.outputs.week }}
@@ -308,6 +310,99 @@ jobs:
             gh release view "$DATA_RELEASE" --repo "$GITHUB_REPOSITORY" >/dev/null
           scripts/seed-cut.sh data/seed-group
 
+  # US Census Bureau TIGER/Line address ranges (ADDRFEAT) for the offline search files. They change
+  # once a year, so each state's are kept in the tiger-data release and only downloaded from the
+  # Census Bureau when a state has none yet or a newer TIGER/Line year is out. Nothing to do most weeks.
+  tiger:
+    needs: prepare
+    if: ${{ needs.prepare.outputs.places != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: write # store the address ranges in the tiger-data release
+    env:
+      TIGER_RELEASE: tiger-data
+    outputs:
+      year: ${{ steps.year.outputs.year }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Python packages
+        run: |
+          python3 -m venv data/venv-places
+          data/venv-places/bin/pip install --quiet -r places/requirements.txt
+      - id: year
+        name: Newest TIGER/Line year
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . places/places.env
+          stored="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TIGER_RELEASE" --jq '.assets[].name' 2>/dev/null || true)"
+          echo "$stored" > data/tiger-stored.txt
+          year="$(data/venv-places/bin/python scripts/fetch-tiger.py latest-year --min "$TIGER_MIN_YEAR" || true)"
+          if [ -z "$year" ]; then
+            # The Census Bureau can't be reached: carry on with the newest year already stored.
+            year="$(grep -oE 'addrfeat-[0-9]{4}' data/tiger-stored.txt | cut -d- -f2 | sort -u | tail -n 1 || true)"
+            echo "::warning::Couldn't ask the Census Bureau for the newest TIGER/Line year; using the stored ${year:-(none)}"
+          fi
+          echo "TIGER/Line year: $year"
+          echo "year=$year" >> "$GITHUB_OUTPUT"
+      - id: fetch
+        name: Download the states that have no stored address ranges for that year
+        if: steps.year.outputs.year != ''
+        env:
+          YEAR: ${{ steps.year.outputs.year }}
+          IDS: ${{ needs.prepare.outputs.tiger }}
+        run: |
+          missing=""
+          for id in $IDS; do
+            grep -qx "$id-addrfeat-$YEAR.jsonl.gz" data/tiger-stored.txt || missing="$missing $id"
+          done
+          echo "Not stored yet ($(wc -w <<<"$missing")):$missing"
+          if [ -n "$missing" ]; then
+            data/venv-places/bin/python scripts/fetch-tiger.py states $missing --year "$YEAR" --dir data/tiger
+            ls -la data/tiger
+          fi
+          echo "missing=${missing# }" >> "$GITHUB_OUTPUT"
+      - name: Store them for next week
+        if: steps.fetch.outputs.missing != '' && env.STORE_DATA == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          YEAR: ${{ steps.year.outputs.year }}
+        run: |
+          ls data/tiger/*.jsonl.gz >/dev/null 2>&1 || { echo "Nothing was downloaded"; exit 0; }
+          gh release view "$TIGER_RELEASE" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$TIGER_RELEASE" --prerelease --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" \
+              --title "TIGER/Line address ranges (not a map release)" \
+              --notes "Each state's US Census Bureau TIGER/Line address ranges (ADDRFEAT, public domain), reduced to the fields the offline search files use. These are the build's inputs, not the search files: download those from the latest dated release." ||
+            gh release view "$TIGER_RELEASE" --repo "$GITHUB_REPOSITORY" >/dev/null
+          # A state with counties missing (listed in <id>.incomplete) isn't stored, so the next run tries it again.
+          mkdir -p data/tiger-complete
+          for f in data/tiger/*.jsonl.gz; do
+            id="${f##*/}"; id="${id%-addrfeat-*}"
+            [ -e "data/tiger/$id.incomplete" ] || mv "$f" data/tiger-complete/
+          done
+          ls data/tiger-complete/*.jsonl.gz >/dev/null 2>&1 || { echo "No complete state to store"; exit 0; }
+          gh release upload "$TIGER_RELEASE" --repo "$GITHUB_REPOSITORY" --clobber data/tiger-complete/*.jsonl.gz
+          # Older years of the same states are no longer needed.
+          for f in data/tiger-complete/*.jsonl.gz; do
+            id="${f##*/}"; id="${id%-addrfeat-*}"
+            grep -E "^$id-addrfeat-[0-9]{4}\.jsonl\.gz$" data/tiger-stored.txt | grep -vx "$id-addrfeat-$YEAR.jsonl.gz" |
+              while read -r old; do gh release delete-asset "$TIGER_RELEASE" "$old" --yes --repo "$GITHUB_REPOSITORY"; done
+          done
+      # Build jobs read the stored address ranges from the release, and the rest of this run's downloads
+      # (all of them when nothing is stored, as in a dry run; incomplete states in any case) from this
+      # artifact.
+      - if: steps.fetch.outputs.missing != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tiger-new
+          path: data/tiger/*.jsonl.gz
+          if-no-files-found: ignore
+          retention-days: 1
+          compression-level: 0
+
   # One job per extract (each state and each neighbour, once): the stored extract brought up to
   # date, or, for a state not stored yet, a fresh one from Geofabrik.
   extracts:
@@ -422,7 +517,7 @@ jobs:
           retention-days: 1
 
   build:
-    needs: [prepare, extracts]
+    needs: [prepare, extracts, tiger]
     # Run even if some extracts are missing: states whose inputs are all there still build.
     if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ${{ matrix.state.runner }}
@@ -495,6 +590,38 @@ jobs:
           . routing/valhalla.env
           docker pull --quiet "$VALHALLA_IMAGE"
           scripts/build-routing.sh "${{ matrix.state.id }}" "${{ matrix.state.neighbours }}" "${{ matrix.state.check_point }}"
+      # The offline search file, also from the same extracts, plus TIGER/Line address ranges. Published or
+      # carried forward on its own, like the routing packs.
+      - if: ${{ !cancelled() && matrix.state.places && needs.tiger.outputs.year != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true # only runs that downloaded address ranges have one
+        with:
+          name: tiger-new
+          path: data/tiger
+      - name: Build and check the search file
+        if: ${{ !cancelled() && matrix.state.places }}
+        env:
+          BUILT: ${{ needs.prepare.outputs.built }}
+          GH_TOKEN: ${{ github.token }}
+          YEAR: ${{ needs.tiger.outputs.year }}
+        run: |
+          mkdir -p data/tiger
+          stored="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/tiger-data" --jq '.assets[].name' 2>/dev/null || true)"
+          for id in ${{ matrix.state.id }} ${{ matrix.state.neighbours }}; do
+            [ -n "$YEAR" ] || break
+            f="$id-addrfeat-$YEAR.jsonl.gz"
+            [ -s "data/tiger/$f" ] && continue
+            grep -qx "$f" <<<"$stored" || continue
+            for try in 1 2 3; do
+              gh release download tiger-data --repo "$GITHUB_REPOSITORY" -D data/tiger -p "$f" --clobber && break
+              sleep $((try * 20))
+            done || true
+          done
+          ls -la data/tiger
+          python3 -m venv data/venv-places
+          data/venv-places/bin/pip install --quiet -r places/requirements.txt
+          export PATH="$PWD/data/venv-places/bin:$PATH"
+          scripts/build-places.sh "${{ matrix.state.id }}" "${{ matrix.state.neighbours }}"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -606,6 +733,7 @@ jobs:
             release/states.geojson
             release/SHA256SUMS
             release/*-valhalla.json
+            dist/*.places.json
             release-notes.md
             borders.json
           retention-days: 7
