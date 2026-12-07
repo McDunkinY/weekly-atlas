@@ -55,6 +55,22 @@ def row(db, table, rowid):
     return r
 
 
+def distance_to_line(lon, lat, coords):
+    """Metres from a point to a line (not just to its vertices: a rural segment can run a mile
+    between two points)."""
+    k = math.cos(math.radians(lat))
+    best = float("inf")
+    for (x1, y1), (x2, y2) in zip(coords, coords[1:] or coords):
+        ax, ay = (x1 - lon) * k, y1 - lat
+        bx, by = (x2 - lon) * k, y2 - lat
+        dx, dy = bx - ax, by - ay
+        L = dx * dx + dy * dy
+        t = 0 if L == 0 else max(0, min(1, -(ax * dx + ay * dy) / L))
+        px, py = ax + t * dx, ay + t * dy
+        best = min(best, math.radians(math.hypot(px, py)) * 6371000)
+    return best
+
+
 def point_along(coords, t):
     """The point a fraction t (0-1) of the way along a line."""
     lengths = [metres(*a, *b) for a, b in zip(coords, coords[1:])]
@@ -70,6 +86,7 @@ def point_along(coords, t):
     return coords[-1]
 
 
+STREET_PIECES = 5000  # street rows a house number search looks at
 GAP_NUMBERS = 200  # how far past the known ranges a number may be placed (about two blocks)
 
 
@@ -91,7 +108,9 @@ def interpolate(db, number, words):
     between the nearest ranges below and above it on the same street, or at the end of the nearest
     one, if that is no more than GAP_NUMBERS away. Those results have "approximate": True."""
     out, near = [], []
-    for _, sid in fts(db, words, table="street", limit=50):
+    # Every matching street piece, not just the first few: on a rural grid one road name repeats in
+    # dozens of 5 km pieces across the state, and the number is on only one of them.
+    for _, sid in fts(db, words, table="street", limit=STREET_PIECES):
         name, city = db.execute("SELECT name, city FROM street WHERE id = ?", (sid,)).fetchone()
         below = above = None
         for postcode, a, b, side, parity, geom in db.execute(
@@ -213,7 +232,7 @@ def run_checks(db, args):
         coords = decode_line(geom)
         q = f"{n} {street} {city or ''}"
         found = search(db, q, limit=500)
-        if any(min(metres(r["lon"], r["lat"], x, y) for x, y in coords) < 150 for r in found):
+        if any(distance_to_line(r["lon"], r["lat"], coords) < 150 for r in found):
             hit += 1
         else:
             print(f"     not placed: {q}")

@@ -421,13 +421,16 @@ def build(args):
     streets += extra_streets
     batch = []
     ranges = []
+    county_name = {v: k for k, v in county_id.ids.items()}
     for rowid, s in enumerate(sorted(streets, key=lambda s: (s["name"], s["city"] or "", s["lat"])), 1):
         for postcode, a, b, side, parity, geom in sorted(s["ranges"], key=lambda r: (min(r[1], r[2]), r[3])):
             ranges.append((rowid, postcode, a, b, side, parity, geom))
         batch.append((rowid, s["name"], s["city"], s["county"], to_int(s["bbox"][1]), to_int(s["bbox"][0]),
                       to_int(s["bbox"][3]), to_int(s["bbox"][2]), to_int(s["lat"]), to_int(s["lon"]),
                       cell(s["lat"], s["lon"])))
-        doc("street", rowid, s["name"], s["city"])
+        # The county too: rural roads often have no city, and the same numbered road name repeats
+        # across a state ("36th Avenue Northwest"), so "36th Ave NW, Ward County" must work.
+        doc("street", rowid, s["name"], s["city"], county_name.get(s["county"]))
     db.executemany("INSERT INTO street VALUES (?,?,?,?,?,?,?,?,?,?,?)", batch)
     counts["street"] = len(batch)
     counts["street_from_tiger"] = len(extra_streets)

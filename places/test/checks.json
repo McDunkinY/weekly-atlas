@@ -88,6 +88,17 @@
         47.68
       ],
       "within_m": 20
+    },
+    {
+      "query": "7450 158th Avenue Southeast",
+      "table": [
+        "range"
+      ],
+      "near": [
+        -117.5,
+        47.7073
+      ],
+      "within_m": 30
     }
   ]
 }
